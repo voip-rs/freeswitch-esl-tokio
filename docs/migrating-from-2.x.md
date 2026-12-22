@@ -108,6 +108,7 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | `AudioEndpoint::parse_with_prefix(s, prefix)` | `Endpoint::parse_for(s, target)`, which names the module from the text |
 | `"…".parse::<SofiaContact>()`, `"…".parse::<GroupCall>()`, which always failed at the API carrier | `Endpoint::parse_for(s, DialStringTarget::new(DialStringCarrier::Dialplan, block_parse))` |
 | `DialString::set_variables(vars)`, `variables_mut()` | removed from the trait; set a block with `with_variables(vars)`, which on `Endpoint` returns `Result<Endpoint, OriginateError>` and refuses one on an `ErrorEndpoint` with `OriginateError::VariablesNotSupported` where 2.x dropped it |
+| `impl DialString for MyEndpoint` outside the crate | the trait is sealed; wrap an `Endpoint` |
 | the struct variants of `OriginateError`, `EslArrayError`, `MultipartBodyError`, `UnvouchedVersion`, `FlattenedDialStringError`, `LegWarning` and `ListWarning` matched on every field and could be built | `#[non_exhaustive]`: a match takes `..`, and a test obtains one from a parse or a builder |
 | `LegWarning::PairIgnored`'s `Display` printed the pair's text | gives its length, since the tail of a value cut at a comma reads as a pair; the text is `key` |
 | a separator `Variables::with_separator`, parse or config load refused as `OriginateError::ParseError(String)` | `OriginateError::InvalidBlockSeparator(char)` |
@@ -131,6 +132,7 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | `AppCommand::bridge(destination: impl Display)` with a `BridgeDialString`, an `Endpoint` or a string | `AppCommand::bridge(&bridge, block_parse)` for a `BridgeDialString`; `AppCommand::bridge_raw(&s)` sends a string verbatim, such as `endpoint.render(DialStringTarget::new(DialStringCarrier::Dialplan, block_parse))` |
 | `FlattenedDialString::display_for(target)` and its `FlattenedDialStringDisplay` adapter | `render(target)`, which returns the `String`; `display_raw()` stays and returns an `impl Display`, which is neither `Copy` nor `Clone`: call it again where the adapter was copied |
 | `BlockParse::default()`, `BlockParse: Default` | `BlockParse::for_version(&version)` for the release you target, or a named revision such as `BlockParse::PairSplitCleans` |
+| `DialStringCarrier` serialized as its variant name (`"EslApi"`) | `"esl_api"`, `"dialplan"`, `"direct"`; deserialize reads those in any ASCII case and the 2.x variant name. It also has `Display`, a strict `FromStr` and `ALL` |
 | `DialStringTarget::new(carrier)` | `DialStringTarget::new(carrier, block_parse)` |
 | a bare `DialStringCarrier` passed where a `DialStringTarget` is taken (`render`, `parse_for`) | `DialStringTarget::new(carrier, block_parse)`; the `From<DialStringCarrier>` impl that filled in a revision is gone, and `render` and `parse_for` take a `DialStringTarget` rather than `impl Into<DialStringTarget>` |
 | `Originate` builders `dialplan(dp)`, `context(s)`, `cid_name(s)`, `cid_num(s)`, `timeout(d)` | `with_dialplan(dp)`, `with_context(s)`, `with_cid_name(s)`, `with_cid_num(s)`, `with_timeout(d)` |
@@ -162,6 +164,7 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | `"sip_h_X-Tag\n…".parse::<SipPassthroughHeader>()` accepted a header name with a line break or a NUL | refused with `ParseSipPassthroughError`, as `new_raw` refuses the name |
 | `EslArray::new(items)` returns `EslArray`; `push(v)`, `unshift(v)` return `()` | return `Result<_, EslArrayError>`, refusing with `TooManyItems` past `MAX_ARRAY_ITEMS`, as `parse` does; deserializing an `EslArray` refuses the same |
 | `HeaderLookup::sip_status_code()` returns `Result<Option<u16>, std::num::ParseIntError>`; `ParseHeaderError::SipStatusCode` wraps that `ParseIntError` and is built by name | returns `Result<Option<u16>, ParseSipStatusCodeError>`, which keeps the rejected value; it converts into `ParseHeaderError` and `EslError` with `?` like every other accessor error |
+| `EslArray::push(String)`, `unshift(String)` | take `impl Into<String>`: pass the `&str` itself, since `"x".into()` no longer infers a type |
 | `EslArray::new`, `push`, `unshift` and deserialize accept an item holding `\|:` | refused with `EslArrayError::SeparatorInItem { index }`: the switch splits on every `\|:` with no escape, so the item would come back as two |
 | `MultipartBody::parse(s)` returns `Result<Option<MultipartBody>, _>`, `None` for a value without `ARRAY::`, so a body of one part, which the switch writes bare, was not read | returns `Result<MultipartBody, _>`: a value without the prefix is one part. Whether the variable is set is the lookup's `Option`; `_undef_` or other text without a `:` is `MissingSeparator` |
 | `MultipartBodyError::Array`'s `Display` was the array error's own text | states that the value is unreadable; the array error is `source()` |
@@ -170,6 +173,7 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | `ParseHeaderError`'s `Display` was the inner parser's message (`unknown hangup cause (5 bytes)`) | names the value that did not parse (`hangup cause did not parse`); the parser's message is `source()`, so print the chain |
 | `EslEvent::push_header` / `unshift_header` onto a header holding `""` give `ARRAY::\|:v` / `ARRAY::v\|:` | set it to `v`: the switch deletes a header set to an empty value, so there is nothing to stack onto |
 | `TimetablePrefix` serialized as its variant name (`"OtherLeg"`, `"PostOriginator"`) and had no `FromStr` | serializes as its wire prefix (`"Other-Leg"`, `"POST-ORIGINATOR"`); deserialize accepts that in any ASCII case and the 2.x variant name. `"Other-Leg".parse::<TimetablePrefix>()` reads the prefix in its wire case only, refusing any other with `ParseTimetablePrefixError`; `TimetablePrefix::ALL` lists every prefix |
+| `ParseMuteActionError`, `ParseHoldActionError` at the crate roots | in `commands::conference`, beside the actions they belong to |
 
 ## SDP (`sdp` feature)
 

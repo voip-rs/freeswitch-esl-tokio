@@ -16,27 +16,29 @@ use crate::switch_passes::separate::Token;
 use crate::switch_passes::{trace, untrace, Traced};
 use crate::version::FreeswitchVersion;
 
-/// Which command carries a dial string, and therefore how deeply its variable
-/// values must be escaped.
-///
-/// FreeSWITCH escape-processes a bracket block a different number of times
-/// depending on the command it arrived on, and the correct escaping of a value
-/// containing a single quote differs between them with no form that satisfies
-/// all. Naming the carrier is the only way a renderer can be right.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[non_exhaustive]
-pub enum DialStringCarrier {
-    /// `api originate` / `bgapi originate`, whose argument list is split before
-    /// the block itself is parsed.
-    EslApi,
-    /// A dialplan application such as `bridge`, including via `sendmsg execute`,
-    /// which receives its argument whole.
-    Dialplan,
-    /// Handed straight to `switch_ivr_originate`, as a script binding's originate does
-    /// (`freeswitch.Session(dest)` and `session:originate` through `CoreSession`): no argument
-    /// split, no expansion.
-    Direct,
+wire_enum! {
+    /// Which command carries a dial string, and therefore how deeply its variable
+    /// values must be escaped.
+    ///
+    /// FreeSWITCH escape-processes a bracket block a different number of times
+    /// depending on the command it arrived on, and the correct escaping of a value
+    /// containing a single quote differs between them with no form that satisfies
+    /// all. Naming the carrier is the only way a renderer can be right.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DialStringCarrier {
+        /// `api originate` / `bgapi originate`, whose argument list is split before
+        /// the block itself is parsed.
+        EslApi => "esl_api",
+        /// A dialplan application such as `bridge`, including via `sendmsg execute`,
+        /// which receives its argument whole.
+        Dialplan => "dialplan",
+        /// Handed straight to `switch_ivr_originate`, as a script binding's originate does
+        /// (`freeswitch.Session(dest)` and `session:originate` through `CoreSession`): no argument
+        /// split, no expansion.
+        Direct => "direct",
+    }
+    error ParseDialStringCarrierError("dial-string carrier");
+    tests: dial_string_carrier_wire_tests;
 }
 
 impl DialStringCarrier {
@@ -132,21 +134,21 @@ const VOUCHED_PAIR_SPLIT_CLEANS: (FreeswitchVersion, FreeswitchVersion) = (
 #[non_exhaustive]
 pub enum UnvouchedVersion {
     /// A development build, whose version stays the same across commits.
+    #[non_exhaustive]
     Dev {
         /// The version refused.
-    #[non_exhaustive]
         version: FreeswitchVersion,
     },
     /// A release newer than the vouched range.
+    #[non_exhaustive]
     NewerThanVouched {
         /// The version refused.
-    #[non_exhaustive]
         version: FreeswitchVersion,
     },
     /// A release older than the vouched range.
+    #[non_exhaustive]
     OlderThanVouched {
         /// The version refused.
-    #[non_exhaustive]
         version: FreeswitchVersion,
     },
 }
@@ -241,7 +243,7 @@ impl fmt::Display for InvalidArgvSeparator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::WrongCarrier(carrier) => {
-                write!(f, "the {carrier:?} carrier takes no argument separator")
+                write!(f, "the {carrier} carrier takes no argument separator")
             }
             Self::Unusable(_) => f.write_str("the separator cannot split originate's arguments"),
         }

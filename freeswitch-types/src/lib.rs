@@ -76,11 +76,10 @@ pub use commands::{
     Application, ApplicationFault, BlockParse, BridgeDialString, CommandArgumentError,
     CommandField, DialString, DialStringCarrier, DialStringTarget, DialplanType, Endpoint,
     EndpointFieldFault, ExecuteOn, ExecuteOnFault, GroupCallOrder, InvalidArgvSeparator, Originate,
-    OriginateError, OriginateTarget, ParseBlockParseError, ParseDialplanTypeError,
-    ParseGroupCallOrderError, ParseHoldActionError, ParseMuteActionError, UndeliverableVariable,
-    UnvouchedVersion, UuidAnswer, UuidBridge, UuidDeflect, UuidGetVar, UuidHold, UuidHoldAction,
-    UuidKill, UuidSendDtmf, UuidSetVar, UuidTransfer, VariableFault, VariablePart, Variables,
-    VariablesType,
+    OriginateError, OriginateTarget, ParseBlockParseError, ParseDialStringCarrierError,
+    ParseDialplanTypeError, ParseGroupCallOrderError, UndeliverableVariable, UnvouchedVersion,
+    UuidAnswer, UuidBridge, UuidDeflect, UuidGetVar, UuidHold, UuidHoldAction, UuidKill,
+    UuidSendDtmf, UuidSetVar, UuidTransfer, VariableFault, VariablePart, Variables, VariablesType,
 };
 #[cfg(feature = "esl")]
 pub use event::{

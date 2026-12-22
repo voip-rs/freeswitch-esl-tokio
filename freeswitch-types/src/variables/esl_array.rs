@@ -121,7 +121,8 @@ impl EslArray {
     }
 
     /// Append an item to the end; a refusal leaves the array as it was.
-    pub fn push(&mut self, value: String) -> Result<(), EslArrayError> {
+    pub fn push(&mut self, value: impl Into<String>) -> Result<(), EslArrayError> {
+        let value = value.into();
         check_item_count(self.len() + 1)?;
         check_item(self.len(), &value)?;
         self.0
@@ -130,7 +131,8 @@ impl EslArray {
     }
 
     /// Prepend an item to the front; a refusal leaves the array as it was.
-    pub fn unshift(&mut self, value: String) -> Result<(), EslArrayError> {
+    pub fn unshift(&mut self, value: impl Into<String>) -> Result<(), EslArrayError> {
+        let value = value.into();
         check_item_count(self.len() + 1)?;
         check_item(0, &value)?;
         self.0
@@ -311,9 +313,9 @@ mod tests {
     #[test]
     fn push_appends() {
         let mut arr = EslArray::new(vec!["first".into()]).unwrap();
-        arr.push("second".into())
+        arr.push("second")
             .unwrap();
-        arr.push("third".into())
+        arr.push("third")
             .unwrap();
         assert_eq!(arr.items(), &["first", "second", "third"]);
         assert_eq!(arr.to_string(), "ARRAY::first|:second|:third");
@@ -322,9 +324,9 @@ mod tests {
     #[test]
     fn unshift_prepends() {
         let mut arr = EslArray::new(vec!["last".into()]).unwrap();
-        arr.unshift("middle".into())
+        arr.unshift("middle")
             .unwrap();
-        arr.unshift("first".into())
+        arr.unshift("first")
             .unwrap();
         assert_eq!(arr.items(), &["first", "middle", "last"]);
         assert_eq!(arr.to_string(), "ARRAY::first|:middle|:last");
@@ -356,8 +358,8 @@ mod tests {
     #[test]
     fn push_and_unshift_refuse_past_max_items_and_leave_the_array_as_it_was() {
         let mut arr = EslArray::new(full()).unwrap();
-        assert_eq!(arr.push("y".into()), Err(OVER));
-        assert_eq!(arr.unshift("y".into()), Err(OVER));
+        assert_eq!(arr.push("y"), Err(OVER));
+        assert_eq!(arr.unshift("y"), Err(OVER));
         assert_eq!(arr.items(), full().as_slice());
     }
 
@@ -393,11 +395,11 @@ mod tests {
     fn push_and_unshift_refuse_an_item_holding_the_separator() {
         let mut arr = EslArray::new(vec!["a".into(), "b".into()]).unwrap();
         assert_eq!(
-            arr.push("x|:y".into()),
+            arr.push("x|:y"),
             Err(EslArrayError::SeparatorInItem { index: 2 })
         );
         assert_eq!(
-            arr.unshift("x|:y".into()),
+            arr.unshift("x|:y"),
             Err(EslArrayError::SeparatorInItem { index: 0 })
         );
         assert_eq!(arr.items(), &["a", "b"]);

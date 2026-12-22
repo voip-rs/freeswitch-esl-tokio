@@ -303,14 +303,14 @@ and variable scoping semantics.
 The per-channel variables an endpoint carries in its leading block:
 
 ```rust
-pub trait DialString {
+pub trait DialString: sealed::Sealed {
     fn variables(&self) -> Option<&Variables>;
 }
 ```
 
-Implemented on each concrete endpoint struct and on the `Endpoint` enum. A
-block is set through `with_variables`: infallible on a struct that keeps
-one, fallible on `Endpoint`, since `error/` keeps none.
+Implemented on each concrete endpoint struct and on the `Endpoint` enum, and
+sealed. A block is set through `with_variables`: infallible on a struct that
+keeps one, fallible on `Endpoint`, since `error/` keeps none.
 
 ## Serde Support
 

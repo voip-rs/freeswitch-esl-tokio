@@ -11,6 +11,8 @@
 /// prologue included — and the `render` that names its target.
 macro_rules! impl_dial_string_with_variables {
     ($ty:ty) => {
+        impl $crate::commands::endpoint::sealed::Sealed for $ty {}
+
         impl $crate::commands::endpoint::DialString for $ty {
             fn variables(&self) -> Option<&$crate::commands::variables::Variables> {
                 self.variables
@@ -291,10 +293,15 @@ pub(super) fn check_field(
 
 /// The per-channel variables an endpoint carries in its leading block.
 ///
-/// Implemented on each concrete endpoint struct and on the [`Endpoint`] enum.
-pub trait DialString {
+/// Implemented on each concrete endpoint struct and on the [`Endpoint`] enum, and on nothing
+/// outside this crate.
+pub trait DialString: sealed::Sealed {
     /// Per-endpoint variables, if any.
     fn variables(&self) -> Option<&Variables>;
+}
+
+mod sealed {
+    pub trait Sealed {}
 }
 
 /// Replace an endpoint's block, refusing one its module has nowhere to keep.
@@ -586,6 +593,8 @@ impl Endpoint {
 // DialString impls
 // ---------------------------------------------------------------------------
 
+impl sealed::Sealed for ErrorEndpoint {}
+
 impl DialString for ErrorEndpoint {
     fn variables(&self) -> Option<&Variables> {
         None
@@ -600,6 +609,8 @@ impl SetVariables for ErrorEndpoint {
         }
     }
 }
+
+impl sealed::Sealed for Endpoint {}
 
 impl DialString for Endpoint {
     fn variables(&self) -> Option<&Variables> {

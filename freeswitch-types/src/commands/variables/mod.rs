@@ -19,7 +19,7 @@ mod tests;
 pub use fault::{check_header_value, UndeliverableVariable, VariableFault, VariablePart};
 pub use target::{
     BlockParse, DialStringCarrier, DialStringTarget, InvalidArgvSeparator, ParseBlockParseError,
-    UnvouchedVersion,
+    ParseDialStringCarrierError, UnvouchedVersion,
 };
 
 /// Scope for channel variables in an originate command.

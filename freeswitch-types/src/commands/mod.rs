@@ -50,7 +50,8 @@ pub use originate::{
 };
 pub use variables::{
     check_header_value, BlockParse, DialStringCarrier, DialStringTarget, InvalidArgvSeparator,
-    ParseBlockParseError, UndeliverableVariable, UnvouchedVersion, VariableFault, VariablePart,
+    ParseBlockParseError, ParseDialStringCarrierError, UndeliverableVariable, UnvouchedVersion,
+    VariableFault, VariablePart,
 };
 
 use crate::switch_passes::api_argument::{self, clean_argument, split_line};
