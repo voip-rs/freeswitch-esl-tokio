@@ -140,7 +140,7 @@ async fn handle_answered_channel(
     let parsed = match SdpCodecs::parse(sdp_str) {
         Ok(p) => p,
         Err(e) => {
-            warn!("{}: SDP parse error: {}", short, e);
+            warn!("{}: {}", short, with_causes(&e));
             return;
         }
     };
@@ -292,7 +292,7 @@ async fn handle_answered_channel(
     let name = ChannelVariable::AbsoluteCodecString;
     match set_channel_var(client, uuid, name, &codec_string.to_string()).await {
         Ok(()) => info!("{short}: {name} set: {codec_string}"),
-        Err(e) => warn!("{short}: {name} not set: {e}"),
+        Err(e) => warn!("{short}: {name} not set: {}", with_causes(e.as_ref())),
     }
 
     // On a leg with no bridged partner at INVITE time, this variable is the only
@@ -310,7 +310,7 @@ async fn handle_answered_channel(
             let name = ChannelVariable::RtpForceAudioFmtp;
             match set_channel_var(client, uuid, name, fmtp).await {
                 Ok(()) => info!("{short}: {name} set: {fmtp}"),
-                Err(e) => warn!("{short}: {name} not set: {e}"),
+                Err(e) => warn!("{short}: {name} not set: {}", with_causes(e.as_ref())),
             }
         }
     }
@@ -339,6 +339,18 @@ async fn handle_answered_channel(
         "{}: WITHOUT escaping (only the first codec survives): {}",
         short, broken_inline
     );
+}
+
+/// An error and every cause behind it. `Display` alone prints only the top message, which
+/// for an unreadable SDP says neither what is wrong with it nor at which byte.
+fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        text.push_str(&format!(": {error}"));
+        cause = error.source();
+    }
+    text
 }
 
 /// Enough of the UUID to correlate log lines.

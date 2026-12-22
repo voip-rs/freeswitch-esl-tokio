@@ -6,7 +6,9 @@
 use crate::sdp::codec::SdpMediaType;
 use std::fmt;
 
-/// Failures parsing an SDP payload or converting it to a codec string.
+/// Failures parsing an SDP.
+///
+/// Building a codec string from a parsed one fails with [`CodecStringError`].
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SdpCodecError {

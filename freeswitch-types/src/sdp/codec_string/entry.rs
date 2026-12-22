@@ -138,9 +138,7 @@ impl CodecStringEntry {
 
     /// Set the channel count qualifier (`@<n>c`).
     ///
-    /// FreeSWITCH reads this as `atoi` into a `uint32_t`; the field is `u32` here
-    /// to match. [`SdpCodec::channels`](super::super::codec::SdpCodec::channels) stays `Option<u8>` (from `a=rtpmap`, realistically tiny)
-    /// and widens losslessly at the merge boundary.
+    /// FreeSWITCH reads this as `atoi` into a `uint32_t`.
     pub fn with_channels(mut self, channels: u32) -> Self {
         self.channels = Some(channels);
         self

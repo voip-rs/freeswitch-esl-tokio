@@ -245,7 +245,10 @@ impl SdpCodec {
         self.clock_rate
     }
 
-    /// The channel count, or `None` when not applicable (video) or stream-defined.
+    /// The channel count from `a=rtpmap` or the static payload table.
+    ///
+    /// A parsed audio codec whose offer names none reads as mono, `Some(1)`. `None` is any other
+    /// media type naming none, or a codec built without one.
     pub fn channels(&self) -> Option<u32> {
         self.channels
     }
@@ -256,7 +259,11 @@ impl SdpCodec {
             .as_deref()
     }
 
-    /// The packetization time in milliseconds, or `None` if not specified.
+    /// The packetization time in milliseconds, resolved as the switch resolves it.
+    ///
+    /// On a parsed codec this is always set, and is not evidence that the peer offered it: with
+    /// no usable `a=ptime` or fmtp value it is [`default_ptime`](super::default_ptime). `None`
+    /// is a codec built without one.
     pub fn ptime(&self) -> Option<u32> {
         self.ptime
     }
