@@ -307,6 +307,21 @@ mod tests {
         }
     }
 
+    /// A caller printing the source chain sees each cause once.
+    #[test]
+    fn an_array_error_leaves_its_cause_to_source() {
+        let over = format!("ARRAY::{}", "a:b|:".repeat(crate::MAX_ARRAY_ITEMS));
+        let err = MultipartBody::parse(&over).unwrap_err();
+        let cause = std::error::Error::source(&err)
+            .expect("the array error is the source")
+            .to_string();
+        assert!(
+            !err.to_string()
+                .contains(&cause),
+            "{err}"
+        );
+    }
+
     /// A part with no `:` is often a civic address or an SDP body, so the error
     /// names where it was and how long it was, never what it held.
     #[test]

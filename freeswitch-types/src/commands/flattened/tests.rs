@@ -1081,6 +1081,23 @@ fn errors_name_their_kind_and_never_quote_input() {
     }
 }
 
+/// A fragment with no `=` is as often the tail of a value a stray comma cut as a name.
+#[test]
+fn an_ignored_pair_is_named_by_its_length() {
+    let shown = leg_warnings("[cid=Doe, sekret]loopback/9199/test", DIALPLAN)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let [shown] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert!(!shown.contains("sekret"), "{shown}");
+    assert!(
+        shown.contains("6 bytes") && shown.contains("block 0"),
+        "{shown}"
+    );
+}
+
 #[test]
 fn warnings_and_unparsed_legs_never_quote_values() {
     let list = parse("[nv=${secret_ref},k=]bogus/secret-endpoint", API);

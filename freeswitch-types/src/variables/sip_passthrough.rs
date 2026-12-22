@@ -727,6 +727,24 @@ mod tests {
             .is_err());
     }
 
+    /// Parse refuses what `new_raw` refuses, and says which rule the name broke.
+    #[test]
+    fn from_str_refuses_a_name_new_raw_refuses() {
+        for prefix in SipHeaderPrefix::ALL {
+            for name in ["X-Tenant\nInjected", "X-Tenant\rInjected", "X-Tenant\0"] {
+                assert!(SipPassthroughHeader::new_raw(*prefix, name).is_err());
+                let wire = format!("{prefix}{name}");
+                let err = wire
+                    .parse::<SipPassthroughHeader>()
+                    .expect_err(&wire);
+                assert_eq!(err.0, wire);
+                let shown = err.to_string();
+                assert!(shown.contains("CR, LF or NUL"), "{shown}");
+                assert!(!shown.contains("X-Tenant"), "{shown}");
+            }
+        }
+    }
+
     #[test]
     fn from_str_round_trip_all_prefixes() {
         let headers = [
