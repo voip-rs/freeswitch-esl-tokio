@@ -18,6 +18,20 @@ fn parse_target_reads_an_application_before_the_dialplan() {
     );
 }
 
+/// `switch_caller_extension_add_application` leaves out an application whose data holds `\'`, and
+/// `originate` then sets a channel running that has nothing to run.
+#[test]
+fn an_application_the_switch_leaves_out_is_refused() {
+    for (name, args) in [("park", r"x\'y"), ("", "x")] {
+        let endpoint = crate::commands::LoopbackEndpoint::new("9199").unwrap();
+        let app = Application::new(name, Some(args));
+        assert!(
+            crate::commands::Originate::application(endpoint.into(), app).is_err(),
+            "{name:?} {args:?}"
+        );
+    }
+}
+
 #[test]
 fn parse_target_bare_extension() {
     let target = parse_originate_target("123", None).unwrap();

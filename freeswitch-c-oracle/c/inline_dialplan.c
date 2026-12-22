@@ -9,12 +9,14 @@
 void oracle_inline_dialplan_hunt(const char *target, oracle_emit_fn emit, void *ctx)
 {
 	switch_caller_profile_t profile = { 0 };
+	switch_caller_extension_t *extension;
 	char destination[1] = "";
 
 	oracle_begin(emit, ctx);
 	profile.destination_number = destination;
 	profile.rdnis = "";
-	if (inline_dialplan_hunt(NULL, (void *) target, &profile)) {
+	if ((extension = inline_dialplan_hunt(&oracle_session, (void *) target, &profile))) {
+		oracle_extension_applications(extension);
 		oracle_record(ORACLE_EXTENSION, NULL, NULL);
 	}
 	oracle_session_release();

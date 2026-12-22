@@ -313,8 +313,15 @@ typedef struct switch_core_session {
 typedef struct switch_channel {
 	switch_core_session_t *session;
 } switch_channel_t;
+typedef struct switch_caller_application {
+	char *application_name;
+	char *application_data;
+	struct switch_caller_application *next;
+} switch_caller_application_t;
 typedef struct switch_caller_extension {
-	int unused;
+	switch_caller_application_t *current_application;
+	switch_caller_application_t *last_application;
+	switch_caller_application_t *applications;
 } switch_caller_extension_t;
 typedef struct switch_caller_profile {
 	const char *dialplan;
@@ -392,7 +399,7 @@ static switch_status_t switch_api_execute(const char *cmd, const char *arg, swit
 static _Thread_local switch_core_session_t oracle_session;
 static _Thread_local switch_channel_t oracle_channel;
 static _Thread_local switch_caller_extension_t oracle_extension;
-static _Thread_local char *oracle_session_strings[32];
+static _Thread_local char *oracle_session_strings[1024];
 static _Thread_local int oracle_session_string_count;
 
 static switch_status_t switch_ivr_originate(switch_core_session_t *session, switch_core_session_t **bleg, switch_call_cause_t *cause,
@@ -441,7 +448,13 @@ static void oracle_session_release(void)
 static char *switch_core_session_strdup(switch_core_session_t *session, const char *todup)
 {
 	(void) session;
-	return oracle_session_keep(strdup(todup));
+	return todup ? oracle_session_keep(strdup(todup)) : NULL;
+}
+
+static void *switch_core_session_alloc(switch_core_session_t *session, size_t size)
+{
+	(void) session;
+	return oracle_session_keep(calloc(1, size));
 }
 
 static char *switch_core_session_sprintf(switch_core_session_t *session, const char *fmt, ...)
@@ -461,15 +474,20 @@ static switch_caller_extension_t *switch_caller_extension_new(switch_core_sessio
 	(void) session;
 	(void) name;
 	(void) number;
+	memset(&oracle_extension, 0, sizeof(oracle_extension));
 	return &oracle_extension;
 }
 
-static void switch_caller_extension_add_application(switch_core_session_t *session, switch_caller_extension_t *extension,
-													 const char *application_name, const char *extra_data)
+//@ function src/switch_caller.c switch_caller_extension_add_application
+
+/* The applications an extension runs, in order. */
+static void oracle_extension_applications(const switch_caller_extension_t *extension)
 {
-	(void) session;
-	(void) extension;
-	oracle_record(ORACLE_APPLICATION, application_name, extra_data);
+	const switch_caller_application_t *application;
+
+	for (application = extension->applications; application; application = application->next) {
+		oracle_record(ORACLE_APPLICATION, application->application_name, application->application_data);
+	}
 }
 
 static void switch_ivr_session_transfer(switch_core_session_t *session, const char *extension, const char *dialplan, const char *context)
@@ -480,7 +498,7 @@ static void switch_ivr_session_transfer(switch_core_session_t *session, const ch
 }
 
 #define switch_channel_cause2str(cause) ((void) (cause), "CAUSE")
-#define switch_channel_set_caller_extension(channel, extension) ((void) 0)
+#define switch_channel_set_caller_extension(channel, extension) oracle_extension_applications(extension)
 #define switch_channel_set_state(channel, state) ((void) 0)
 #define switch_core_session_get_uuid(session) "uuid"
 #define switch_core_session_rwunlock(session) ((void) 0)

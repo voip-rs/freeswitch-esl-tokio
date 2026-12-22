@@ -6,3 +6,5 @@
 # everyone who runs the test benefits from these saved cases.
 cc 7eeba3976acefc72134ea9b4ea545fe093662e562fbc913d21decf7894aa4ace # shrinks to Some("originate loopback/9199/test park: inline")
 cc 079644f8d5d30368471303a208a8a9fe35022669d964cef413a73482d4e38f30 # shrinks to Some("originate ^^é '")
+cc 88c865cbcbb57ed0e7c5288517893af8e7da98612b041eeb368358ea16faddbc # shrinks to Some("originate loopback/9199/test '&park(\\\\\\')'")
+cc 41825b090d999bbee47b5f62fda3f71890f482f78c332063199b51f7276b4873 # shrinks to Some("originate loopback/9199/test '&park(\\\\\\')'")

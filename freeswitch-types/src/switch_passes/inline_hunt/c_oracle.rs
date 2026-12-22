@@ -9,7 +9,9 @@ use proptest::sample::select;
 use crate::commands::originate::{DialplanType, OriginateError, OriginateTarget};
 use crate::commands::BlockParse;
 use crate::commands::{Application, Endpoint, LoopbackEndpoint, Originate};
-use crate::switch_passes::originate_function::c_oracle::APP_NAMES;
+use crate::switch_passes::api_argument::originate_quote;
+use crate::switch_passes::inline_hunt::{check_inline_delimiter, render_inline};
+use crate::switch_passes::originate_function::c_oracle::{drops_the_application, APP_NAMES};
 use crate::switch_passes::originate_function::parse_originate_target;
 use crate::test_text::text;
 
@@ -34,6 +36,10 @@ fn inline_targets_parse_as_the_c_hunt_reads_them() {
                 Ok(OriginateTarget::InlineApplications(apps)) => {
                     let parsed: Vec<InlineApplication> = apps
                         .iter()
+                        .filter(|app| {
+                            !app.args()
+                                .is_some_and(drops_the_application)
+                        })
                         .map(|app| {
                             (
                                 app.name()
@@ -70,6 +76,74 @@ fn inline_targets_parse_as_the_c_hunt_reads_them() {
 fn c_hunt(c: Oracle, list: &[u8]) -> Vec<InlineApplication> {
     c.inline_dialplan_hunt(list)
         .unwrap_or_default()
+}
+
+/// An action list an inline originate may or may not hold: any names and arguments, or about as
+/// many actions as the hunt keeps.
+fn action_list() -> impl Strategy<Value = Vec<(String, Option<String>)>> {
+    let name = prop_oneof![
+        4 => select(APP_NAMES).prop_map(str::to_owned),
+        1 => text(),
+        1 => select(&["", "m", "&park", "&", "^^;park", "^^", "^^;", " park", "a:b", "undef"][..])
+            .prop_map(str::to_owned),
+    ];
+    let argument = prop_oneof![
+        3 => text(),
+        1 => select(&["a\\'b", "\\'", "\\ '", ";:x", "é:x", ":", ""][..]).prop_map(str::to_owned),
+    ];
+    prop_oneof![
+        8 => vec((name, option::of(argument)), 1..4),
+        1 => (126usize..131).prop_map(|count| vec![("park".to_owned(), None); count]),
+    ]
+}
+
+/// `Originate` takes an action list exactly when the switch runs each action as built.
+#[test]
+fn an_inline_list_builds_exactly_when_the_c_hunt_runs_it() {
+    against_the_c(
+        file!(),
+        "an_inline_list_builds_exactly_when_the_c_hunt_runs_it",
+        (action_list(), select(&[',', ';', '|'][..])),
+        |c, (apps, delimiter)| {
+            check_inline_delimiter(delimiter).unwrap();
+            let built: Vec<Application> = apps
+                .iter()
+                .map(|(name, args)| Application::new(name, args.clone()))
+                .collect();
+            let mut target = render_inline(&built, delimiter);
+            if delimiter != ',' {
+                target = format!("m:{delimiter}:{target}");
+            }
+            let action = c
+                .api_originate(format!("null/x {} inline", originate_quote(&target)).as_bytes())
+                .originated
+                .and_then(|originated| originated.action);
+            let ran = match action {
+                Some(Action::Transfer { extension, .. }) => c_hunt(c, &extension),
+                _ => Vec::new(),
+            };
+            let want: Vec<InlineApplication> = apps
+                .into_iter()
+                .map(|(name, args)| (name.into_bytes(), args.map(String::into_bytes)))
+                .collect();
+            let endpoint = Endpoint::Loopback(LoopbackEndpoint::new("9199").unwrap());
+            let originate = Originate::inline_with_delimiter(endpoint, built, delimiter);
+            // An empty name runs nothing, though the hunt adds it.
+            let runs = ran == want
+                && want
+                    .iter()
+                    .all(|(name, _)| !name.is_empty());
+            prop_assert_eq!(
+                originate.is_ok(),
+                runs,
+                "{:?} builds {:?}, and the switch runs {:?}",
+                target,
+                originate.err(),
+                ran
+            );
+            Ok(())
+        },
+    );
 }
 
 /// Every separator `inline_with_delimiter` accepts delivers each action as built through

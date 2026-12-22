@@ -179,6 +179,11 @@ pub(crate) fn switch_application(exten: &str) -> Option<SwitchTarget> {
     })
 }
 
+/// Whether `switch_caller_extension_add_application` leaves an application out over its data.
+pub(crate) fn drops_the_application(data: &str) -> bool {
+    data.contains(r"\'")
+}
+
 /// `inline_dialplan_hunt`: an `m:<delim>:` prefix, `switch_separate_string` on the delimiter,
 /// each action split at its first colon with leading spaces dropped from the name.
 pub(crate) fn switch_inline(exten: &str) -> SwitchTarget {
@@ -201,6 +206,7 @@ pub(crate) fn switch_inline(exten: &str) -> SwitchTarget {
                 data.to_owned(),
             )
         })
+        .filter(|(_, data)| !drops_the_application(data))
         .collect();
     SwitchTarget::Inline(actions)
 }
@@ -339,6 +345,8 @@ enum ApiReading {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ApiAction {
+    /// The application was left out, so the channel has none to run.
+    Nothing,
     Application {
         name: Vec<u8>,
         arg: Vec<u8>,
@@ -388,6 +396,9 @@ fn port_api_reading(line: &str) -> ApiReading {
         return ApiReading::TargetUnset;
     };
     let action = match switch_application(&exten) {
+        Some(SwitchTarget::Application { arg, .. }) if drops_the_application(&arg) => {
+            ApiAction::Nothing
+        }
         Some(SwitchTarget::Application { name, arg }) => ApiAction::Application {
             name: name.into_bytes(),
             arg: arg.into_bytes(),
@@ -426,19 +437,17 @@ fn switch_api_reading(c: Oracle, line: &str) -> ApiReading {
     let Some(originated) = api.originated else {
         return ApiReading::Usage;
     };
-    let action = match originated
-        .action
-        .expect("originate_function acts on every channel it originates")
-    {
-        Action::Application { name, arg } => ApiAction::Application {
+    let action = match originated.action {
+        None => ApiAction::Nothing,
+        Some(Action::Application { name, arg }) => ApiAction::Application {
             name,
             arg: arg.unwrap_or_default(),
         },
-        Action::Transfer {
+        Some(Action::Transfer {
             extension,
             dialplan,
             context,
-        } => ApiAction::Transfer {
+        }) => ApiAction::Transfer {
             extension,
             dialplan,
             context,
@@ -504,6 +513,17 @@ fn a_parsed_originate_reads_back_the_same_through_the_switch() {
                 return Ok(());
             };
             let rendered = parsed.render(block_parse);
+            prop_assert!(
+                !matches!(
+                    switch_api_reading(c, &rendered),
+                    ApiReading::Originated {
+                        action: ApiAction::Nothing,
+                        ..
+                    }
+                ),
+                "{:?} runs nothing",
+                rendered
+            );
             let read = |text: &str| {
                 let mut reading = switch_api_reading(c, text);
                 let (mut dial, mut hunt) = (None, None);

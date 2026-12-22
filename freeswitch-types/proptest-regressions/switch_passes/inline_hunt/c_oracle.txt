@@ -6,3 +6,6 @@
 # everyone who runs the test benefits from these saved cases.
 cc 29f48b45cbaa60418ed23c5ff3165d5ab7b4ab6afe5fc1842e5aa093ae39df24 # shrinks to ('\0', [("park", None)], false)
 cc cf2de1bad975a444175587b24715cb6da6108e4cb2d37bcfe33c2bc63e8920c3 # shrinks to "^^é"
+cc ba4738f2e88b6ace9a7baf9d5b2e7833b1cb112b2dcab5756e3378981576b149 # shrinks to ([(" ", None)], ',')
+cc 7c7c5398a08ce5e100a0c5f30b29a37f6dfee49d191e5e29fc3b80feb9c12eb2 # shrinks to ('(', [("park", Some("\\'"))], false)
+cc a1f97215ba302c6b4131a9d3871876945017b48f23691645c6eb60b39e92dbd4 # shrinks to " m:|:\\\\'"
