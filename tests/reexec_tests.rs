@@ -280,8 +280,9 @@ async fn adopt_stream_with_empty_residual() {
         .await
         .unwrap();
 
-    // adopt_stream bypasses auth
-    let (client, mut events) = EslClient::adopt_stream(stream, &[]).unwrap();
+    // Adopting a stream bypasses auth
+    let (client, mut events) =
+        EslClient::adopt_stream_with_options(stream, &[], EslConnectOptions::new()).unwrap();
     assert!(client.is_connected());
 
     // Send an event from mock, verify it arrives
@@ -323,7 +324,9 @@ async fn adopt_stream_with_residual_bytes() {
         event_body
     );
 
-    let (_client, mut events) = EslClient::adopt_stream(stream, envelope.as_bytes()).unwrap();
+    let (_client, mut events) =
+        EslClient::adopt_stream_with_options(stream, envelope.as_bytes(), EslConnectOptions::new())
+            .unwrap();
 
     // The pre-seeded event should be delivered from the residual buffer
     let event = recv_event(&mut events).await;
@@ -393,7 +396,9 @@ async fn sequential_teardown_adopt_teardown() {
         .set_nonblocking(true)
         .expect("set_nonblocking failed");
     let stream = tokio::net::TcpStream::from_std(std_stream).expect("from_std failed");
-    let (client2, events2) = EslClient::adopt_stream(stream, handoff.residual()).unwrap();
+    let options = EslConnectOptions::new().with_owed_replies(handoff.owed_replies());
+    let (client2, events2) =
+        EslClient::adopt_stream_with_options(stream, handoff.residual(), options).unwrap();
     assert!(client2.is_connected());
 
     // Second teardown

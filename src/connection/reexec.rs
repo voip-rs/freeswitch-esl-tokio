@@ -55,7 +55,7 @@ impl ReexecHandoff {
     }
 
     /// Bytes the reader had read past the last complete message, for
-    /// [`EslClient::adopt_stream`] to seed its parser with.
+    /// [`EslClient::adopt_stream_with_options`] to seed its parser with.
     pub fn residual(&self) -> &[u8] {
         &self.residual
     }
@@ -102,7 +102,7 @@ impl EslClient {
     /// Used for zero-downtime binary upgrades via `exec()`. The caller
     /// serializes application state, clears `CLOEXEC` on the returned fd,
     /// and calls `exec()`. The new process reconstructs the connection with
-    /// [`adopt_stream()`](Self::adopt_stream).
+    /// [`adopt_stream_with_options()`](Self::adopt_stream_with_options).
     ///
     /// # Preconditions
     ///

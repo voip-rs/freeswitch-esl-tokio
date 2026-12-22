@@ -41,8 +41,7 @@ let (client, events) = EslClient::adopt_stream_with_options(tokio_stream, &resid
 Creates a new `EslClient` from an already-authenticated TCP stream.
 The parser is pre-seeded with any residual bytes from the previous
 process, and the first `owed` replies are routed to the event stream
-as `LateReply`. `adopt_stream` takes no owed count, so it is right
-only when the handoff reported none.
+as `LateReply`.
 
 ## Drain Protocol
 
@@ -149,24 +148,24 @@ channel, so the caller receives all in-flight events.
 ## Event Subscriptions
 
 FreeSWITCH maintains event subscriptions server-side on the TCP
-connection. After `adopt_stream()`, events subscribed by the old
-process arrive immediately without re-subscribing. The caller must
-have their event loop ready before calling `adopt_stream()`, or
-events buffered in the kernel's TCP receive buffer will queue up in
-the library's event channel.
+connection. After `adopt_stream_with_options()`, events subscribed by
+the old process arrive immediately without re-subscribing. The caller
+must have their event loop ready before calling it, or events
+buffered in the kernel's TCP receive buffer will queue up in the
+library's event channel.
 
 ## Non-Goals
 
 - **Preserving `EslEventStream` across exec.** The mpsc channel is
   process-local. The new process creates a fresh one via
-  `adopt_stream()`. That call rebuilds with default options, so a
-  daemon running a non-default queue size or overflow policy must use
-  `adopt_stream_with_options()` to keep it.
+  `adopt_stream_with_options()`. The old connection's options do not
+  cross either: a daemon running a non-default queue size or overflow
+  policy sets them again in the options it passes there.
 - **Automatic reconnection.** The library detects disconnection; the
   caller controls reconnection strategy.
 - **Cross-platform support.** `teardown_for_reexec()` is
-  `#[cfg(unix)]` only. `adopt_stream()` works on all platforms (it
-  just takes a `TcpStream`).
+  `#[cfg(unix)]` only. `adopt_stream_with_options()` works on all
+  platforms (it just takes a `TcpStream`).
 
 ## Same-Process Testing Caveat
 

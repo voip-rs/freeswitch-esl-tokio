@@ -711,24 +711,14 @@ impl EslClient {
     /// Used after re-exec: the previous process already authenticated and
     /// subscribed to events. The `residual_bytes` are any unparsed data
     /// left in the previous parser buffer (from
-    /// [`teardown_for_reexec()`](Self::teardown_for_reexec)).
+    /// [`teardown_for_reexec()`](Self::teardown_for_reexec)). Pass the
+    /// handoff's owed reply count through
+    /// [`EslConnectOptions::with_owed_replies`]: without it, a reply owed to
+    /// the previous process can be taken as the answer to this one's command.
     ///
     /// FreeSWITCH server-side event subscriptions survive across `exec()`.
     /// Events will arrive immediately, so the caller should be ready to
     /// consume them before calling this method.
-    pub fn adopt_stream(
-        stream: TcpStream,
-        residual_bytes: &[u8],
-    ) -> EslResult<(Self, EslEventStream)> {
-        Self::adopt_stream_with_options(stream, residual_bytes, EslConnectOptions::default())
-    }
-
-    /// Create an `EslClient` from an already-authenticated TCP stream
-    /// with custom options.
-    ///
-    /// See [`adopt_stream()`](Self::adopt_stream) for details. Pass the
-    /// handoff's owed reply count through
-    /// [`EslConnectOptions::with_owed_replies`], which `adopt_stream` cannot.
     pub fn adopt_stream_with_options(
         stream: TcpStream,
         residual_bytes: &[u8],
