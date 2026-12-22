@@ -1333,6 +1333,36 @@ async fn a_sub_millisecond_liveness_timeout_is_armed() {
     );
 }
 
+/// `None` and zero both disarm a liveness timeout already running.
+#[tokio::test]
+async fn a_liveness_timeout_of_none_or_zero_is_disarmed() {
+    let (_mock_none, none, _events_none) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    let (_mock_zero, zero, _events_zero) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    for client in [&none, &zero] {
+        client.set_liveness_timeout(Duration::from_millis(500));
+    }
+    none.set_liveness_timeout(None);
+    zero.set_liveness_timeout(Duration::ZERO);
+    // Past the timeout and the reader's two-second tick.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(none.status(), ConnectionStatus::Connected);
+    assert_eq!(zero.status(), ConnectionStatus::Connected);
+}
+
+/// A zero connect timeout is a deadline already past, not the absence of one.
+#[tokio::test]
+async fn a_zero_connect_timeout_fails_the_connect() {
+    let (_listener, port) = mock_server::setup_raw_pair().await;
+    let options = EslConnectOptions::default().with_connect_timeout(Duration::ZERO);
+    let err = EslClient::connect_with_options("localhost", port, DEFAULT_ESL_PASSWORD, options)
+        .await
+        .expect_err("no time to connect");
+    assert!(
+        matches!(err, EslError::ConnectTimeout { timeout_ms: 0, .. }),
+        "{err:?}"
+    );
+}
+
 /// An event queue size past what tokio's channel holds is clamped to it, as
 /// zero is clamped to one, rather than panicking once the session is up.
 #[tokio::test]

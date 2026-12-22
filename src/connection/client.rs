@@ -973,9 +973,9 @@ impl EslClient {
     }
 
     /// Set liveness timeout. Any inbound TCP traffic resets the timer.
-    /// Set to zero to disable (default). A non-zero timeout is kept to the
-    /// millisecond, rounded up, and expiry is checked on the reader's
-    /// read-timeout tick.
+    /// `None` or [`Duration::ZERO`] disables it, the default. A non-zero timeout
+    /// is kept to the millisecond, rounded up, and expiry is checked on the
+    /// reader's read-timeout tick.
     ///
     /// The library never sends keepalives on its own -- the timer is fed only
     /// by traffic the server pushes. On a busy connection, ordinary event
@@ -993,10 +993,13 @@ impl EslClient {
     /// `examples/reconnecting_client.rs` for the gated pattern.
     ///
     /// [`EslError::is_permission_denied`]: crate::EslError::is_permission_denied
-    pub fn set_liveness_timeout(&self, duration: Duration) {
+    pub fn set_liveness_timeout(&self, timeout: impl Into<Option<Duration>>) {
+        let ms = timeout
+            .into()
+            .map_or(0, stored_millis);
         self.shared
             .liveness_timeout_ms
-            .store(stored_millis(duration), Ordering::Relaxed);
+            .store(ms, Ordering::Relaxed);
     }
 
     /// Set command response timeout (default: 5 seconds).

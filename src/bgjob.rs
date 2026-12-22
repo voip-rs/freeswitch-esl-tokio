@@ -280,7 +280,7 @@ impl fmt::Debug for BgJobResult<'_> {
 
 impl<'a> BgJobResult<'a> {
     /// The Job-UUID header from the event.
-    pub fn job_uuid(&self) -> Option<&str> {
+    pub fn job_uuid(&self) -> Option<&'a str> {
         self.0
             .job_uuid()
     }
@@ -374,6 +374,20 @@ mod tests {
         assert_eq!(ctx, "channel-abc");
         assert_eq!(result.job_uuid(), Some("uuid-1"));
         assert_eq!(result.body(), Some("+OK done"));
+    }
+
+    #[test]
+    fn job_uuid_and_body_outlive_the_result() {
+        let mut bg = BgJobTracker::new();
+        bg.track("uuid-1".into(), ());
+        let event = bg_job_event("uuid-1", "+OK done");
+        let (uuid, body) = {
+            let ((), result) = bg
+                .try_complete(&event)
+                .expect("should match");
+            (result.job_uuid(), result.body())
+        };
+        assert_eq!((uuid, body), (Some("uuid-1"), Some("+OK done")));
     }
 
     #[test]

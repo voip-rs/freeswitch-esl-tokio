@@ -447,6 +447,9 @@ impl EslConnectOptions {
     }
 
     /// Set the deadline for the TCP connect and the auth handshake together.
+    ///
+    /// Zero is a deadline already past, so the connect fails with
+    /// [`EslError::ConnectTimeout`]; it does not mean no timeout.
     pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
@@ -675,7 +678,7 @@ impl EslClient {
     /// Create an outbound-mode client from an already-accepted `TcpStream`.
     ///
     /// Use this when you need control over the accept step (e.g. for
-    /// timeouts, TLS wrapping, or custom accept logic).
+    /// timeouts or custom accept logic).
     ///
     /// After this call, you MUST call [`Self::connect_session`] before any
     /// other command. Calling [`Self::api`], [`Self::subscribe_events`], etc.
