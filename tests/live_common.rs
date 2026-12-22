@@ -367,8 +367,8 @@ pub async fn parked_anchor(client: &EslClient, endpoint: &str) -> String {
 pub enum BridgeOutcome {
     /// `bridge_uuid`: the far leg's uuid.
     Bridged(String),
-    /// FreeSWITCH settled `DIALSTATUS` to something other than `ANSWER` or
-    /// `EARLY` before the far leg ever bridged -- the attempt is over, and no
+    /// FreeSWITCH settled `DIALSTATUS` to something other than `ANSWER`, `EARLY`
+    /// or `SUCCESS` before the far leg ever bridged -- the attempt is over, and no
     /// amount of the deadline left will produce a `bridge_uuid`.
     Failed(String),
 }
@@ -378,9 +378,9 @@ pub enum BridgeOutcome {
 /// `bridge_uuid` alone cannot tell "still trying" from "already failed", so a
 /// caller that only waits for it burns the whole deadline on an attempt
 /// FreeSWITCH gave up on in the first poll -- and then reports a timeout that
-/// names no cause. `DIALSTATUS` is set the moment `switch_ivr_originate`
-/// settles the attempt, success or not, so checking it turns that hang into
-/// an immediate, attributable failure.
+/// names no cause. `DIALSTATUS` names it, but only once `originate_disposition`
+/// has left `failure`: `switch_ivr_originate` opens on that and a `DIALSTATUS` of
+/// `INVALIDARGS`, and writes the real ones when the attempt settles.
 pub async fn wait_for_bridge(
     client: &EslClient,
     anchor: &str,
@@ -390,12 +390,18 @@ pub async fn wait_for_bridge(
         if let Some(peer) = getvar(client, anchor, "bridge_uuid").await {
             return Some(BridgeOutcome::Bridged(peer));
         }
-        if let Some(status) = getvar(client, anchor, "DIALSTATUS").await {
-            if status != "ANSWER" && status != "EARLY" {
-                return Some(BridgeOutcome::Failed(status));
+        let settled = getvar(client, anchor, "originate_disposition")
+            .await
+            .is_some_and(|disposition| disposition != "failure");
+        let expired = Instant::now() >= deadline;
+        if settled || expired {
+            if let Some(status) = getvar(client, anchor, "DIALSTATUS").await {
+                if !["ANSWER", "EARLY", "SUCCESS"].contains(&status.as_str()) {
+                    return Some(BridgeOutcome::Failed(status));
+                }
             }
         }
-        if Instant::now() >= deadline {
+        if expired {
             return None;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
