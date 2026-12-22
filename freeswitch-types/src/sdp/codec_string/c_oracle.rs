@@ -36,6 +36,9 @@ fn entry_text() -> impl Strategy<Value = String> {
             "@64000b",
             "@1c",
             "@x",
+            "@30i@xi",
+            "@8000h@xk@20i",
+            "@2c@xc",
         ][..],
     );
     prop_oneof![
@@ -175,8 +178,6 @@ fn a_codec_string_names_what_the_switch_looks_up() {
             let lookups = c.codec_lookups(input.as_bytes());
             let mut warnings = Vec::new();
             match CodecString::parse_lenient(&input, &mut warnings) {
-                // A skipped qualifier leaves the one before it standing, and the switch zeroes it.
-                Ok(_) if !warnings.is_empty() => {}
                 // with_fmtp drops the trailing spaces an escape or a quote keeps for the switch.
                 Ok(_)
                     if lookups

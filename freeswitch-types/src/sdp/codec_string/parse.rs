@@ -310,6 +310,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_unreadable_repeat_unsets_the_qualifier_before_it() {
+        for (input, raw, fault) in [
+            ("PCMU@30i@xi", "xi", QualifierFault::NoDigits),
+            ("PCMU@16000h@xk", "xk", QualifierFault::NoDigits),
+            ("PCMU@64000b@xb", "xb", QualifierFault::NoDigits),
+            ("PCMU@2c@xc", "xc", QualifierFault::NoDigits),
+            (
+                "PCMU@30i@9999999999i",
+                "9999999999i",
+                QualifierFault::Overflow,
+            ),
+        ] {
+            let mut warnings = Vec::new();
+            let cs = CodecString::parse_lenient(input, &mut warnings).unwrap();
+            assert_eq!(cs.to_string(), "PCMU", "{input}");
+            assert_eq!(
+                warnings,
+                [CodecStringWarning::QualifierSkipped {
+                    raw: raw.to_owned(),
+                    fault,
+                }]
+            );
+        }
+    }
+
     // --- trailing `@` must behave like `@@`: an empty qualifier segment is a hard error ---
 
     #[test]

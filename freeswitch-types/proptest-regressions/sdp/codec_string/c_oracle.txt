@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc abc6ad3874690bb3f5be2713e52743ec8671616a384e09c7a7bd9fc90d80a310 # shrinks to "^^m.PCMU"
+cc 1015cf9b0dcaa212e15b3c46c86910319d80f6eb0a3c29ecd58fd0dd178a24d9 # shrinks to "^^,PCMU~mode-set=0,1@8000h@20i:PCMU~mode-set=0,1@8000h@20i:PCMU@30i@xi"

@@ -790,6 +790,13 @@ mod tests {
         assert!(msg.contains("video") || msg.contains("Video"));
     }
 
+    #[test]
+    fn an_unmapped_payload_names_a_peers_media_type_by_length() {
+        let msg = UnmappedPayload::new(99, SdpMediaType::Other("sekret".into())).to_string();
+        assert!(!msg.contains("sekret"), "{msg}");
+        assert!(msg.contains("6 bytes"), "{msg}");
+    }
+
     // --- SdpWarning ---
 
     #[test]
