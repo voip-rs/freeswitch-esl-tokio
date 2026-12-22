@@ -257,8 +257,8 @@ when a variable holds multiple values. `Display` reproduces the wire format.
 ### MultipartBody
 
 Parses SIP multipart bodies stored in `variable_sip_multipart` channel variables.
-Each element is `mime/type:body_data` within an `ARRAY::` container. Provides
-`by_mime_type()` for typed extraction (e.g., getting PIDF+XML geolocation data).
+Each part is `mime/type:body_data`, several of them within an `ARRAY::`
+container and one on its own. Provides `by_mime_type()` for typed extraction (e.g., getting PIDF+XML geolocation data).
 
 
 ### BridgeDialString

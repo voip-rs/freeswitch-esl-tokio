@@ -1952,9 +1952,7 @@ async fn live_multipart_reads_alike_from_one_part_or_several() {
             let raw = multipart_received(format, parts)
                 .await
                 .expect("the leg has no sip_multipart");
-            let body = MultipartBody::parse(&raw)
-                .unwrap()
-                .unwrap_or_else(|| panic!("{format}: not a multipart body: {raw:?}"));
+            let body = MultipartBody::parse(&raw).unwrap();
             let got: Vec<(&str, &str)> = body
                 .items()
                 .iter()

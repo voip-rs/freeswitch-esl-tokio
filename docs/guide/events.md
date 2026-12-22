@@ -160,7 +160,7 @@ use freeswitch_esl_tokio::HeaderLookup;
 use freeswitch_esl_tokio::{EslHeaders, SipHeader};
 use sip_header::SipHeaderLookup;
 # use freeswitch_esl_tokio::commands::Variables;
-# fn demo(event: &impl HeaderLookup, vars: &mut Variables, raw_multipart: &str) {
+# fn demo(event: &impl HeaderLookup, vars: &mut Variables, raw_multipart: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 // ARRAY:: delimited values (used by FreeSWITCH for repeating SIP headers)
 let arr = EslArray::parse("ARRAY::item1|:item2|:item3").unwrap();
@@ -186,8 +186,8 @@ if let Some(raw) = pai {
 // Setting outgoing SIP headers via channel variables
 vars.insert(SipPassthroughHeader::request(SipHeader::CallInfo), "<sip:example.com>;answer-after=0").unwrap();
 
-// SIP multipart body extraction
-let body = MultipartBody::parse(raw_multipart).unwrap().unwrap();
+// SIP multipart body extraction, whether the body has one part or several
+let body = MultipartBody::parse(raw_multipart)?;
 
 // by_mime_type matches the stored Content-Type verbatim, parameters included.
 let pidf = body.by_mime_type("application/pidf+xml");
@@ -196,6 +196,7 @@ let pidf = body.by_mime_type("application/pidf+xml");
 // reach for this pair unless the switch is known to emit one exact spelling.
 let pidf = body.by_media_type("application/pidf+xml");
 # let _ = pidf;
+# Ok(())
 # }
 # fn main() {}
 ```

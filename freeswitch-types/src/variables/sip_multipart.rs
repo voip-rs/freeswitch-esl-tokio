@@ -2,7 +2,8 @@
 //!
 //! `sofia_handle_sip_i_invite` does not hand the RFC 2046 body over. It pushes
 //! one `<content-type>:<payload>` entry per part onto a stacked channel
-//! variable, which is the switch's `ARRAY::` encoding, and carries nothing else
+//! variable, which the switch writes as an `ARRAY::` value from the second entry
+//! on and as the bare entry when there is only one. It carries nothing else
 //! from the MIME headers; a part missing either half is dropped there and never
 //! reaches this parser. What this module reads is that transport encoding, so
 //! the `sip_*` name it lives under is the variable's, not a standard's.
@@ -19,7 +20,7 @@ pub enum MultipartBodyError {
     Array(EslArrayError),
     /// An entry had no `:` between its MIME type and its body.
     MissingSeparator {
-        /// Zero-based position of the entry within the ARRAY.
+        /// Zero-based position of the entry, 0 for one on its own.
         index: usize,
         /// Byte length of the entry.
         len: usize,
@@ -98,9 +99,20 @@ impl MultipartItem {
     }
 }
 
-/// Parses `variable_sip_multipart` ARRAY:: format.
+fn parse_part(index: usize, entry: &str) -> Result<MultipartItem, MultipartBodyError> {
+    let (mime_type, data) = entry
+        .split_once(':')
+        .ok_or(MultipartBodyError::MissingSeparator {
+            index,
+            len: entry.len(),
+        })?;
+    Ok(MultipartItem::new(mime_type, data))
+}
+
+/// The parts of a `variable_sip_multipart` value.
 ///
-/// Each ARRAY element is `"mime/type:body_data"`, split on the first `:`.
+/// Each is `mime/type:body_data`, split on the first `:`. Two or more come in
+/// an `ARRAY::` value, one on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MultipartBody(Vec<MultipartItem>);
@@ -108,37 +120,21 @@ pub struct MultipartBody(Vec<MultipartItem>);
 impl MultipartBody {
     /// Parse a `variable_sip_multipart` value.
     ///
-    /// Returns `Ok(None)` if the input is not `ARRAY::` formatted.
-    /// Returns `Err` if an ARRAY entry is malformed (missing `:`
-    /// separator between MIME type and body).
-    pub fn parse(s: &str) -> Result<Option<Self>, MultipartBodyError> {
+    /// A value without the `ARRAY::` prefix is one part, taken whole. Returns
+    /// `Err` if an entry has no `:` between its MIME type and its body.
+    pub fn parse(s: &str) -> Result<Self, MultipartBodyError> {
         let array = match EslArray::parse(s) {
             Ok(a) => a,
-            Err(EslArrayError::MissingPrefix) => return Ok(None),
+            Err(EslArrayError::MissingPrefix) => return Ok(Self(vec![parse_part(0, s)?])),
             Err(e) => return Err(e.into()),
         };
-        let mut items = Vec::with_capacity(
-            array
-                .items()
-                .len(),
-        );
-        for (index, entry) in array
+        array
             .items()
             .iter()
             .enumerate()
-        {
-            let (mime_type, data) = entry
-                .split_once(':')
-                .ok_or(MultipartBodyError::MissingSeparator {
-                    index,
-                    len: entry.len(),
-                })?;
-            items.push(MultipartItem {
-                mime_type: mime_type.to_string(),
-                data: data.to_string(),
-            });
-        }
-        Ok(Some(Self(items)))
+            .map(|(index, entry)| parse_part(index, entry))
+            .collect::<Result<_, _>>()
+            .map(Self)
     }
 
     /// All parsed parts.
@@ -217,9 +213,7 @@ mod tests {
     fn parse_multipart_body() {
         let input =
             "ARRAY::application/sdp:v=0\r\no=...|:application/pidf+xml:<presence>...</presence>";
-        let body = MultipartBody::parse(input)
-            .unwrap()
-            .unwrap();
+        let body = MultipartBody::parse(input).unwrap();
         assert_eq!(
             body.items()
                 .len(),
@@ -234,9 +228,7 @@ mod tests {
     #[test]
     fn by_mime_type_filtering() {
         let input = "ARRAY::text/plain:hello|:application/pidf+xml:<pidf/>|:text/plain:world";
-        let body = MultipartBody::parse(input)
-            .unwrap()
-            .unwrap();
+        let body = MultipartBody::parse(input).unwrap();
 
         let pidf = body.by_mime_type("application/pidf+xml");
         assert_eq!(pidf, vec!["<pidf/>"]);
@@ -280,9 +272,7 @@ mod tests {
     #[test]
     fn by_media_type_ignores_parameters_and_case() {
         let input = "ARRAY::application/sdp;charset=utf-8:v=0|:Application/PIDF+XML:<pidf/>";
-        let body = MultipartBody::parse(input)
-            .unwrap()
-            .unwrap();
+        let body = MultipartBody::parse(input).unwrap();
 
         assert_eq!(body.by_media_type("application/sdp"), vec!["v=0"]);
         assert_eq!(body.by_media_type("application/pidf+xml"), vec!["<pidf/>"]);
@@ -294,9 +284,7 @@ mod tests {
     /// The switch writes one part bare, and nothing in it is a separator then.
     #[test]
     fn a_lone_part_is_a_body_of_one() {
-        let body = MultipartBody::parse("application/pidf+xml:<presence>a|:b</presence>")
-            .unwrap()
-            .expect("one part is a body");
+        let body = MultipartBody::parse("application/pidf+xml:<presence>a|:b</presence>").unwrap();
         assert_eq!(
             body.items(),
             [MultipartItem::new(

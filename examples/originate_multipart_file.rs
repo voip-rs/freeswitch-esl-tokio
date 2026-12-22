@@ -29,7 +29,7 @@ use freeswitch_esl_tokio::commands::{ExecuteOn, UuidGetVar, UuidKill};
 use freeswitch_esl_tokio::variables::SofiaVariable;
 use freeswitch_esl_tokio::{
     Application, ChannelVariable, DialStringCarrier, DialStringTarget, Endpoint, EslClient,
-    EslResult, MultipartBody, Originate, Variables, VariablesType,
+    EslResult, MultipartBody, Originate, Variables, VariablesType, UNDEF_VALUE,
 };
 
 /// A `-ERR` from `api` is data, not a transport failure, and this example
@@ -105,18 +105,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &UuidGetVar::new(&uuid, SofiaVariable::SipMultipart.as_str()).to_string(),
     )
     .await?;
-    match MultipartBody::parse(&raw)? {
-        Some(parts) => {
-            for item in parts.items() {
-                println!(
-                    "part {}: {} bytes",
-                    item.mime_type,
-                    item.data
-                        .len()
-                );
-            }
+    // `uuid_getvar` answers `_undef_` for a variable that is not set.
+    if raw == UNDEF_VALUE {
+        println!("sip_multipart is not set: the loader did not run, see the switch log");
+    } else {
+        for item in MultipartBody::parse(&raw)?.items() {
+            println!(
+                "part {}: {} bytes",
+                item.mime_type,
+                item.data
+                    .len()
+            );
         }
-        None => println!("sip_multipart is not set: the loader did not run, see the switch log"),
     }
 
     match api_ok(&client, &UuidKill::new(&uuid).to_string()).await {
