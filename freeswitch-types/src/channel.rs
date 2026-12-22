@@ -990,6 +990,19 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "serde")]
+    #[test]
+    fn timetable_field_serde_is_the_wire_name() {
+        crate::serde_name::tests::assert_wire_names(&[
+            (TimetableField::HoldAccum, "Channel-Hold-Accum", "HoldAccum"),
+            (
+                TimetableField::ProgressMedia,
+                "Channel-Progress-Media-Time",
+                "ProgressMedia",
+            ),
+        ]);
+    }
+
     #[test]
     fn timetable_fields_and_suffixes_come_from_one_table() {
         let fields = [
