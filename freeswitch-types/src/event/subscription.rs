@@ -96,6 +96,7 @@ pub enum EventSubscriptionError {
     /// name or subclass) a space or nothing at all.
     Token(String),
     /// A filter header the switch would read as another header or a keyword.
+    #[non_exhaustive]
     FilterHeader {
         /// The header as given.
         header: String,
@@ -104,6 +105,7 @@ pub enum EventSubscriptionError {
     },
     /// A filter with an empty value, at which the switch deletes every filter on
     /// the header instead.
+    #[non_exhaustive]
     EmptyFilterValue {
         /// The filter's header.
         header: String,

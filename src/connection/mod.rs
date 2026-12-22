@@ -53,6 +53,7 @@ pub enum DisconnectReason {
     ///
     /// The notice may include a `Controlled-Session-UUID` header identifying
     /// the session and a body with a human-readable message.
+    #[non_exhaustive]
     ServerNotice {
         /// UUID of the controlled session, if present in the notice.
         controlled_session_uuid: Option<String>,

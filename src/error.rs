@@ -13,12 +13,12 @@
 //!   can run it twice.
 //! - **Neither**: sending the same thing again fails the same way. A caller
 //!   value the library refused before sending (`WireTerminatorInField`,
-//!   `InvalidAuthUser`, `CommandArgument`, `Originate`, …), a credential the switch refused at
-//!   connect (`AuthenticationFailed`), or a value the switch sent that did not
-//!   parse (`HeaderParse`, an event or response body). Fix the input or the
-//!   configuration; a reconnect loop on these only spins. `UnsolicitedReply`
-//!   and `LateReply` sit here too: a reply nothing waited for, reported while
-//!   the session carries on.
+//!   `InvalidAuthUser`, `CommandArgument`, `Originate`, …), a credential the
+//!   switch refused at connect (`AuthenticationFailed`), or a value the switch
+//!   sent that did not parse (`HeaderParse`, an event or response body). Fix
+//!   the input or the configuration; a reconnect loop on these only spins.
+//!   `UnsolicitedReply` and `LateReply` sit here too: a reply nothing waited
+//!   for, reported while the session carries on.
 
 use crate::app::dptools::CommandArgumentError;
 use crate::command::EslResponse;
@@ -57,6 +57,7 @@ pub enum EslError {
 
     /// Authentication failed
     #[error("Authentication failed: {reason}")]
+    #[non_exhaustive]
     AuthenticationFailed {
         /// Description from FreeSWITCH (e.g. "invalid" or "user not found").
         reason: String,
@@ -64,6 +65,7 @@ pub enum EslError {
 
     /// Protocol error - invalid message format
     #[error("Protocol error: {message}")]
+    #[non_exhaustive]
     ProtocolError {
         /// What went wrong in the protocol exchange.
         message: String,
@@ -71,6 +73,7 @@ pub enum EslError {
 
     /// Command returned `-ERR` with an error message from FreeSWITCH
     #[error("Command failed: {reply_text}")]
+    #[non_exhaustive]
     CommandFailed {
         /// The full `Reply-Text` value (e.g. `-ERR invalid command`).
         reply_text: String,
@@ -82,6 +85,7 @@ pub enum EslError {
     /// A reply that matches neither indicates a protocol-level anomaly or a
     /// command with non-standard reply format (e.g. `getvar`).
     #[error("reply text of {} bytes is neither +OK nor -ERR", reply_text.len())]
+    #[non_exhaustive]
     UnexpectedReply {
         /// The full `Reply-Text` value that didn't match `+OK` or `-ERR`.
         reply_text: String,
@@ -95,6 +99,7 @@ pub enum EslError {
     /// [`EslError::LateReply`] carrying the same `ticket`, and never reaches
     /// the next command.
     #[error("command {ticket} timed out after {timeout_ms}ms")]
+    #[non_exhaustive]
     CommandTimeout {
         /// Elapsed time in milliseconds before the operation was abandoned.
         timeout_ms: u64,
@@ -104,6 +109,7 @@ pub enum EslError {
 
     /// Invalid event format
     #[error("Invalid event format: {format}")]
+    #[non_exhaustive]
     InvalidEventFormat {
         /// The unrecognized format string.
         format: String,
@@ -120,6 +126,7 @@ pub enum EslError {
     /// Bytes the framing reads as text were not UTF-8: the stream is no longer
     /// trustworthy, so this is a connection error.
     #[error("invalid UTF-8 in {context}")]
+    #[non_exhaustive]
     Utf8Error {
         /// What was being decoded (e.g. `"message headers"`).
         context: &'static str,
@@ -134,6 +141,7 @@ pub enum EslError {
     /// the exact decoder error (byte offset, invalid sequence) instead of a
     /// stringified message.
     #[error("invalid UTF-8 in {context} '{key}'")]
+    #[non_exhaustive]
     InvalidUtf8InHeader {
         /// Where the bad byte appeared (e.g. `"header"`, `"event body"`).
         context: &'static str,
@@ -146,6 +154,7 @@ pub enum EslError {
 
     /// Buffer overflow - message too large
     #[error("Buffer overflow: message size {size} exceeds limit {limit}")]
+    #[non_exhaustive]
     BufferOverflow {
         /// Actual message size in bytes.
         size: usize,
@@ -156,6 +165,7 @@ pub enum EslError {
     /// A message envelope line without a `:`, or a `Content-Length` that is not
     /// a number. A body line is [`InvalidBodyLine`](Self::InvalidBodyLine).
     #[error("malformed header line ({} bytes)", header.len())]
+    #[non_exhaustive]
     InvalidHeader {
         /// The malformed header line.
         header: String,
@@ -163,6 +173,7 @@ pub enum EslError {
 
     /// Connection rejected by FreeSWITCH ACL (text/rude-rejection)
     #[error("Access denied: {reason}")]
+    #[non_exhaustive]
     AccessDenied {
         /// Message from the rejection notice.
         reason: String,
@@ -186,6 +197,7 @@ pub enum EslError {
     /// Every other teardown failure is [`EslError::ReexecReaderLost`].
     #[cfg(unix)]
     #[error("Re-exec teardown failed: {reason}")]
+    #[non_exhaustive]
     ReexecFailed {
         /// Why teardown refused.
         reason: String,
@@ -204,6 +216,7 @@ pub enum EslError {
         "filter delete header ({} bytes) reads as all and deletes every filter; use FilterDeleteAll",
         header.len()
     )]
+    #[non_exhaustive]
     FilterDeleteAllHeader {
         /// The header as given.
         header: String,
@@ -212,6 +225,7 @@ pub enum EslError {
     /// A caller-supplied field held a line break, which would inject a command,
     /// or a NUL, which would cut one short. Nothing was sent.
     #[error("{field} must not contain a line break or NUL")]
+    #[non_exhaustive]
     WireTerminatorInField {
         /// Which field; the value is not kept, since it may be a credential.
         field: &'static str,
@@ -220,6 +234,7 @@ pub enum EslError {
     /// A `filter` or `filter delete` header mod_event_socket would read as
     /// some other header, or as a keyword.
     #[error("filter header {fault} ({} bytes)", header.len())]
+    #[non_exhaustive]
     UnsplittableFilterHeader {
         /// The header as given.
         header: String,
@@ -235,6 +250,7 @@ pub enum EslError {
     /// A command lacked, or was given empty, a field it cannot be written
     /// without. Nothing was sent.
     #[error("{field} is missing")]
+    #[non_exhaustive]
     MissingField {
         /// Which field.
         field: &'static str,
@@ -243,6 +259,7 @@ pub enum EslError {
     /// The TCP connect did not complete within the connect timeout, so no
     /// session exists.
     #[error("TCP connect timed out after {timeout_ms}ms")]
+    #[non_exhaustive]
     ConnectTimeout {
         /// The connect timeout in milliseconds.
         timeout_ms: u64,
@@ -252,6 +269,7 @@ pub enum EslError {
     /// the connect timeout, which runs from the start of the TCP connect, so no
     /// session exists.
     #[error("ESL handshake did not complete within {timeout_ms}ms")]
+    #[non_exhaustive]
     HandshakeTimeout {
         /// The connect timeout in milliseconds.
         timeout_ms: u64,
@@ -260,6 +278,7 @@ pub enum EslError {
     /// A `userauth` user mod_event_socket would not read as `user@domain`.
     /// Refused here, before anything was sent: the switch never saw it.
     #[error("userauth user ({} bytes) {fault}", user.len())]
+    #[non_exhaustive]
     InvalidAuthUser {
         /// The user as given.
         user: String,
@@ -276,6 +295,7 @@ pub enum EslError {
     /// A line without a `:` inside a serialized event or response body. The
     /// message's own framing held, so the connection stays usable.
     #[error("a line of {} bytes in the {context} has no colon", line.len())]
+    #[non_exhaustive]
     InvalidBodyLine {
         /// Which body: `"event body"` or `"response body"`.
         context: &'static str,
@@ -292,6 +312,7 @@ pub enum EslError {
         response.reply_text().map_or(0, str::len),
         response.body().map_or(0, str::len)
     )]
+    #[non_exhaustive]
     UnsolicitedReply {
         /// The reply as received.
         response: Box<EslResponse>,
@@ -306,14 +327,16 @@ pub enum EslError {
     /// order. Neither did a command ended by the connection status changing,
     /// which fails with `ConnectionClosed`: after `disconnect()` the reader
     /// still runs until EOF and can deliver its reply here. A reply owed from
-    /// before a re-exec carries a ticket no command of this process held. Like any stream item, it is dropped and counted when the event
-    /// queue is full under `EventOverflow::DropIncoming`.
+    /// before a re-exec carries a ticket no command of this process held. Like
+    /// any stream item, it is dropped and counted when the event queue is full
+    /// under `EventOverflow::DropIncoming`.
     #[error(
         "late {} for command {ticket} (reply text {} bytes, body {} bytes)",
         reply_content_type(response),
         response.reply_text().map_or(0, str::len),
         response.body().map_or(0, str::len)
     )]
+    #[non_exhaustive]
     LateReply {
         /// The reply as received.
         response: Box<EslResponse>,
@@ -324,6 +347,7 @@ pub enum EslError {
     /// A number of seconds past `i32::MAX`, which the switch reads with `atoi`
     /// into an `int`, undefined past that range. Nothing was sent.
     #[error("{field} of {seconds} seconds is past what the switch reads")]
+    #[non_exhaustive]
     SecondsOutOfRange {
         /// Which command field.
         field: &'static str,
@@ -341,6 +365,7 @@ pub enum EslError {
     /// [`EslError::ReexecFailed`].
     #[cfg(unix)]
     #[error("re-exec teardown lost the reader: {reason}")]
+    #[non_exhaustive]
     ReexecReaderLost {
         /// What ended the drain.
         reason: String,
@@ -352,6 +377,7 @@ pub enum EslError {
     /// A NUL in the body of a `sendevent` or `sendmsg`, where the switch ends
     /// it. A line break is legal there. Nothing was sent.
     #[error("event body holds a NUL at byte {offset}")]
+    #[non_exhaustive]
     NulInEventBody {
         /// Position of the first one.
         offset: usize,

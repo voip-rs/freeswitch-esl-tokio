@@ -381,13 +381,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (client, mut events) = match connect_result {
         Ok(pair) => pair,
-        Err(EslError::AuthenticationFailed { ref reason }) => {
+        Err(EslError::AuthenticationFailed { ref reason, .. }) => {
             eprintln!("Authentication failed: {}", reason);
             std::process::exit(1);
         }
         // An ACL rejection arrives as text/rude-rejection before auth, so it
         // reads as a connection failure unless it is named.
-        Err(EslError::AccessDenied { ref reason }) => {
+        Err(EslError::AccessDenied { ref reason, .. }) => {
             eprintln!("Rejected by the ESL ACL: {}", reason);
             std::process::exit(1);
         }

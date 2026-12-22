@@ -264,7 +264,7 @@ impl ChannelTracker {
             Ok(body) => body,
             // A channel that hung up between the listing and its dump answers
             // `-ERR No such channel!`, which is routine, not a fault.
-            Err(EslError::CommandFailed { reply_text }) => {
+            Err(EslError::CommandFailed { reply_text, .. }) => {
                 debug!("uuid_dump {} answered {reply_text}", short_uuid(uuid));
                 self.forget(uuid);
                 return None;

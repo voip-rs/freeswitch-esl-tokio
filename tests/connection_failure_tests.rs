@@ -643,7 +643,10 @@ async fn next_late_reply(
         .expect("timeout")
         .expect("the stream stays open");
     let err = item.expect_err("a late reply is not an event");
-    let EslError::LateReply { response, ticket } = &err else {
+    let EslError::LateReply {
+        response, ticket, ..
+    } = &err
+    else {
         panic!("expected LateReply, got {err:?}");
     };
     let (ticket, response) = (*ticket, (**response).clone());
@@ -733,7 +736,10 @@ async fn per_call_timeout_applies_to_that_call_only() {
         mock.read_command()
     );
     assert!(started.elapsed() < Duration::from_secs(2));
-    let Err(EslError::CommandTimeout { timeout_ms, ticket }) = short else {
+    let Err(EslError::CommandTimeout {
+        timeout_ms, ticket, ..
+    }) = short
+    else {
         panic!("expected CommandTimeout, got {short:?}");
     };
     assert_eq!(timeout_ms, 100);
@@ -987,7 +993,7 @@ async fn next_unsolicited_reply(
         .expect("timeout")
         .expect("the stream stays open");
     let err = item.expect_err("a stray reply is not an event");
-    let EslError::UnsolicitedReply { response } = &err else {
+    let EslError::UnsolicitedReply { response, .. } = &err else {
         panic!("expected UnsolicitedReply, got {err:?}");
     };
     let response = (**response).clone();
@@ -1425,7 +1431,13 @@ async fn a_trickled_auth_reply_runs_out_the_connect_timeout() {
     peer.abort();
     let err = result.expect_err("the reply did not complete within the connect timeout");
     assert!(
-        matches!(err, EslError::HandshakeTimeout { timeout_ms: 500 }),
+        matches!(
+            err,
+            EslError::HandshakeTimeout {
+                timeout_ms: 500,
+                ..
+            }
+        ),
         "{err:?}"
     );
     // The first line alone takes four seconds to arrive.

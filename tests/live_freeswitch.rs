@@ -227,6 +227,7 @@ async fn live_command_timeout_msleep() {
         Err(EslError::LateReply {
             ticket: late_ticket,
             response,
+            ..
         }) => {
             assert_eq!(late_ticket, ticket);
             assert!(

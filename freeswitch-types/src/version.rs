@@ -134,6 +134,7 @@ pub enum ParseFreeswitchVersionError {
     /// A `major.minor.micro` component is absent; carries its name.
     MissingComponent(&'static str),
     /// A component is not an unsigned integer.
+    #[non_exhaustive]
     InvalidComponent {
         /// Which component.
         component: &'static str,

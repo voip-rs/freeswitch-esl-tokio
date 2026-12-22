@@ -86,7 +86,7 @@ async fn main() {
             }
             Ok(reason) => warn!("session ended: {reason}"),
             // A connection error, but the ACL answers every reconnect the same way.
-            Err(EslError::AccessDenied { reason }) => {
+            Err(EslError::AccessDenied { reason, .. }) => {
                 error!("access denied (ACL): {reason}");
                 std::process::exit(EX_CONFIG);
             }
