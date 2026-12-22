@@ -285,6 +285,7 @@ impl PendingReply {
     }
 
     /// Replies owed to nobody waiting, saturating.
+    #[cfg(unix)]
     fn owed_count(&self) -> usize {
         usize::try_from(self.inherited)
             .unwrap_or(usize::MAX)
