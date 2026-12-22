@@ -51,7 +51,9 @@ freeswitch-types/src/
 ├── macros.rs               # define_header_enum! — generates Display/FromStr/as_str for header enums
 ├── commands/               # API command string builders (→ api()/bgapi())
 │   ├── mod.rs              # Re-exports, originate_quote() and originate_split()
+│   ├── config_text.rs      # Config strings read as what they are
 │   ├── variables/          # Variables: its render, parse and refusals
+│   │   ├── config.rs       # Loading a block from a config
 │   │   └── target.rs       # DialStringCarrier, BlockParse, DialStringTarget
 │   ├── endpoint/           # Endpoint types, DialString trait
 │   ├── originate/          # Originate
@@ -320,6 +322,10 @@ Key design choices:
 - **`Originate`** — manual `Serialize`/`Deserialize` via `OriginateRaw` intermediate
   type, running on deserialize the one check parse, the constructors and the
   builders run. `BridgeDialString` uses straightforward derives.
+- **A key nothing reads** loads, and reaches the deserializer through
+  `deserialize_ignored_any`, where `serde_ignored` sees it. `Originate` and
+  `Variables` read their maps by hand for that: serde's `flatten` and `untagged`
+  buffer the input and drop what is left.
 
 ## Dependencies
 

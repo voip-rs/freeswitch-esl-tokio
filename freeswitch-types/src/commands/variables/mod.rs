@@ -9,6 +9,8 @@ use crate::switch_passes::escape::{escape_text, escape_value, EscapedField};
 use crate::switch_passes::originate_legs::splits_into_threads;
 use crate::switch_passes::{pipeline, PipelineError};
 
+#[cfg(feature = "serde")]
+mod config;
 mod fault;
 mod target;
 #[cfg(test)]
@@ -367,41 +369,6 @@ impl serde::Serialize for Variables {
                 s.serialize_field("separator", &sep)?;
             }
             s.end()
-        }
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for Variables {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        #[serde(untagged)]
-        enum VariablesRepr {
-            Scoped {
-                scope: VariablesType,
-                vars: IndexMap<String, String>,
-                #[serde(default)]
-                separator: Option<char>,
-            },
-            Flat(IndexMap<String, String>),
-        }
-
-        let (vars_type, inner, separator) = match VariablesRepr::deserialize(deserializer)? {
-            VariablesRepr::Scoped {
-                scope,
-                vars,
-                separator,
-            } => (scope, vars, separator),
-            VariablesRepr::Flat(map) => (VariablesType::Default, map, None),
-        };
-        // A config naming a value the wire cannot carry fails at load rather
-        // than on the call it was loaded for.
-        let vars = Self::from_pairs(vars_type, inner).map_err(serde::de::Error::custom)?;
-        match separator {
-            Some(sep) => vars
-                .with_separator(sep)
-                .map_err(serde::de::Error::custom),
-            None => Ok(vars),
         }
     }
 }

@@ -96,6 +96,36 @@ assert_eq!(scoped.scope(), VariablesType::Enterprise);
 
 The variables of one leg of a `BridgeDialString` take the explicit form with `scope: channel`: the switch reads no other block on a leg, so a flat map there is refused at load unless the bridge has only that leg.
 
+## Keys nothing reads
+
+A key no type reads does not fail the load: `timeout: 30` in place of `timeout_secs` loads, and the originate runs at the switch's own default. Every config type here hands such a key to the deserializer as ignored, so [serde_ignored](https://docs.rs/serde_ignored) reports it, together with the unread keys of the config structs your application wraps around these:
+
+```rust
+# use freeswitch_esl_tokio::Originate;
+let yaml = r#"
+endpoint: !loopback
+  extension: "9199"
+  contxt: test
+application:
+  name: park
+timeout: 30
+"#;
+let mut unread = Vec::new();
+let originate: Originate = serde_ignored::deserialize(
+    yaml_serde::Deserializer::from_str(yaml),
+    |path| unread.push(path.to_string()),
+)?;
+// A `?` stands for an endpoint's tag, and for a value that may be absent.
+assert_eq!(unread, ["endpoint.?.contxt", "timeout"]);
+assert!(originate.timeout().is_none());
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+What to do with the list is the application's choice: log it, or refuse to start.
+
+- Of `extension`, `application` and `inline_applications` in one originate, the first is its target and the others are reported.
+- In a `Variables` block with `scope` and `vars`, an unread key is reported only when it follows `vars`. Ahead of it, the key cannot be told from a variable of a flat block. Write `vars` first to have every other key checked.
+
 ## FreeSWITCH version and parser revision
 
 The version a deployment targets belongs in the application's own config, next to the connection, never inside an originate: it describes the switch, not the command. `FreeswitchVersion` and `BlockParse` both deserialize, so an application can carry the version and an explicit override for a build the crate does not vouch for:

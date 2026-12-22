@@ -19,6 +19,8 @@ pub mod originate;
 pub mod transfer;
 pub mod variables;
 
+#[cfg(feature = "serde")]
+mod config_text;
 #[cfg(all(test, feature = "serde", freeswitch_oracle))]
 mod proptests;
 

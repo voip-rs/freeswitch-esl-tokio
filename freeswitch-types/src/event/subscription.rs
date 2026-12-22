@@ -603,7 +603,7 @@ mod event_subscription_serde {
         format: EventFormat,
         #[serde(default)]
         events: Vec<EslEventType>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(default, alias = "events_raw", skip_serializing_if = "Vec::is_empty")]
         raw_events: Vec<String>,
         #[serde(default)]
         custom_subclasses: Vec<String>,
