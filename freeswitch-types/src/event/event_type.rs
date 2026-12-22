@@ -220,7 +220,8 @@ macro_rules! esl_event_types {
 
             #[doc = "System lifecycle events."]
             #[doc = ""]
-            #[doc = "Server startup/shutdown, heartbeats, module loading, and XML reloads."]
+            #[doc = "Server startup/shutdown, heartbeats, module loading, and XML or certificate"]
+            #[doc = "reloads."]
             #[doc = "Useful for monitoring dashboards and operational tooling."]
             #[doc = ""]
             #[doc = "```rust"]
@@ -368,10 +369,13 @@ esl_event_types! {
     ShutdownRequested    => "SHUTDOWN_REQUESTED"       [system],
     /// Subscribe to all events
     All                  => "ALL"                      [];
-    // --- Not in libs/esl/ EVENT_NAMES[], only in switch_event.c ---
-    // check-event-types.sh stops scanning at the All variant above.
-    /// Present in `switch_event.c` but not in `libs/esl/` EVENT_NAMES[].
+    // Names libs/esl's EVENT_NAMES[] lacks go below All, where
+    // hooks/check-enums.py stops comparing against it.
+    /// Only in the 1.10.13 fork's `switch_event.c`, not in upstream FreeSWITCH.
     StartRecording => "START_RECORDING" [media],
+    /// The `reloadcert` API asked modules to reload their TLS certificates. Only
+    /// in upstream's `switch_event.c`, not in the 1.10.13 fork's.
+    CertReload => "CERT_RELOAD" [system],
 }
 
 parse_error! { ParseEventTypeError("event type"); }
@@ -418,6 +422,13 @@ mod tests {
             EslEventType::Notify.to_string(),
             EslEventType::NotifyIn.to_string()
         );
+    }
+
+    /// A reordered row would shift the discriminants a caller may have cast.
+    #[test]
+    fn cert_reload_is_the_last_variant_and_a_system_event() {
+        assert_eq!(EslEventType::ALL.last(), Some(&EslEventType::CertReload));
+        assert!(EslEventType::SYSTEM_EVENTS.contains(&EslEventType::CertReload));
     }
 
     #[test]
