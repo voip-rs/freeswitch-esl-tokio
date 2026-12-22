@@ -970,3 +970,55 @@ async fn live_resubscribe_from_swaps_filters_without_a_gap() {
         .collect();
     assert!(missing.is_empty(), "{} of {fired} lost", missing.len());
 }
+
+async fn wait_for_subclass(events: &mut EslEventStream, subclass: &str) -> EslEvent {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match tokio::time::timeout_at(deadline, events.recv()).await {
+            Ok(Some(Ok(evt))) if evt.header(EventHeader::EventSubclass) == Some(subclass) => {
+                return evt
+            }
+            Ok(Some(Ok(_))) => {}
+            other => panic!("no {subclass} event: {other:?}"),
+        }
+    }
+}
+
+/// Forwarding a received event that has a body leaves the command stream in
+/// step: the event comes back whole and the next command gets its own reply.
+#[tokio::test]
+#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
+async fn live_forwarding_an_event_with_a_body_keeps_the_stream_framed() {
+    const BODY: &str = "a body\n\nof two paragraphs";
+    let (client, mut events, _permit) = connect().await;
+    client.set_command_timeout(Duration::from_secs(3));
+    let subclass = format!("esl_test::forward_{}", std::process::id());
+    client
+        .subscribe_events_raw(EventFormat::Plain, &format!("CUSTOM {subclass}"))
+        .await
+        .unwrap()
+        .into_result()
+        .unwrap();
+
+    let mut event = EslEvent::with_type(EslEventType::Custom);
+    event.set_header("Event-Subclass", subclass.clone());
+    event.set_body(BODY);
+    for hop in 0..2 {
+        client
+            .sendevent(event)
+            .await
+            .unwrap_or_else(|e| panic!("hop {hop}: {e}"))
+            .check()
+            .expect("sendevent rejected");
+        event = wait_for_subclass(&mut events, &subclass).await;
+        assert!(event
+            .header_str("Content-Length")
+            .is_some());
+        assert_eq!(event.body(), Some(BODY), "hop {hop}");
+    }
+    let reply = client
+        .api("eval still in step")
+        .await
+        .expect("the command after the forward");
+    assert_eq!(reply.body(), Some("still in step"));
+}

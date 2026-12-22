@@ -515,6 +515,25 @@ mod tests {
     }
 
     #[test]
+    fn to_plain_format_writes_its_own_content_length_only() {
+        for spelling in ["Content-Length", "content-length", "CONTENT-LENGTH"] {
+            let mut event = EslEvent::with_type(EslEventType::Custom);
+            event.set_header(spelling, "11");
+            event.set_body("hello world!");
+            let plain = event
+                .to_plain_format()
+                .to_ascii_lowercase();
+            assert_eq!(
+                plain
+                    .matches("content-length")
+                    .count(),
+                1,
+                "{spelling}: {plain}"
+            );
+        }
+    }
+
+    #[test]
     fn test_to_plain_format_preserves_insertion_order() {
         let mut event = EslEvent::with_type(EslEventType::Heartbeat);
         event.set_header("Event-Name", "HEARTBEAT");

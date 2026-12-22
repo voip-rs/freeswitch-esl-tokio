@@ -844,6 +844,44 @@ mod tests {
         assert!(wire.ends_with("hello world"));
     }
 
+    /// The switch reads a body at every `Content-Length` it meets, so one kept
+    /// from a received event takes the next command for its body.
+    #[test]
+    fn a_content_length_the_event_carries_is_not_sent() {
+        for spelling in ["Content-Length", "content-length", "CONTENT-LENGTH"] {
+            let mut event = EslEvent::with_type(EslEventType::Custom);
+            event.set_header(spelling, "11");
+            event.set_header("X-After", "kept");
+            let mut with_body = event.clone();
+            with_body.set_body("hello world!");
+            for (event, want) in [(event, 0), (with_body, 1)] {
+                for cmd in [
+                    EslCommand::SendEvent {
+                        event: event.clone(),
+                    },
+                    EslCommand::SendMsg { uuid: None, event },
+                ] {
+                    let wire = cmd
+                        .to_wire_format()
+                        .unwrap();
+                    let lengths: Vec<&str> = wire
+                        .lines()
+                        .filter(|line| {
+                            line.to_ascii_lowercase()
+                                .starts_with("content-length")
+                        })
+                        .collect();
+                    assert_eq!(
+                        lengths,
+                        &["Content-Length: 12"][..want],
+                        "{spelling}: {wire}"
+                    );
+                    assert!(wire.contains("X-After: kept\n"), "{wire}");
+                }
+            }
+        }
+    }
+
     /// mod_event_socket compares the header to `all` with `strcasecmp` and
     /// clears every filter, whatever value follows.
     #[test]
