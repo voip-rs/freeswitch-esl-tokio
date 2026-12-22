@@ -54,6 +54,11 @@ All public enums and public structs **with public fields** have
 destructuring, and omitting the attribute lets internal code benefit from
 exhaustive compiler checks.
 
+**Struct variants** of error, warning and disconnect-reason enums carry
+`#[non_exhaustive]` too, or a field added to one is a breaking change. Enums a
+caller builds (`EslCommand`, `AuthMethod`) do not. No constructor is added so a
+consumer's test can build such a variant.
+
 **Public fields split:** Types with invariants or builder APIs
 (`ExecuteOptions`, `EslConnectOptions`, `Application`, `BridgeDialString`,
 and the endpoint structs `SofiaEndpoint`, `SofiaGateway`, `SofiaContact`,

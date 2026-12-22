@@ -252,7 +252,7 @@ originate:
         destination: "${contact}"
         variables:
           sip_h_X-Incident-Id: "${incident_id}"
-    applications:
+    inline_applications:
     - name: park
 ```
 
@@ -260,6 +260,14 @@ This is the pattern: **the library provides typed builders with serde, the
 caller deserializes from config and renders with `cmd.render(block_parse)` at
 originate time, naming the switch's parser revision**.
 No FreeSWITCH-specific knowledge is needed in the config layer.
+
+#### An unread config key is reported, never refused
+
+A key no type reads does not fail the load: refusing it would tie a config change to
+a binary upgrade, in both directions, and that gate is not the library's to set. Each
+config type hands the key to the deserializer as ignored instead, so an application
+that cares reports it through `serde_ignored`, which also covers the config structs it
+wraps around ours. A value that cannot reach the wire is still refused at load.
 
 ## freeswitch-types as a separate, async-free crate
 

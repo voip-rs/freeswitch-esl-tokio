@@ -1,4 +1,9 @@
 //! ESL event types and structures
+//!
+//! `EslEvent::event_type()` answers "is this an event this crate lists" and never
+//! fails, so an event a newer switch adds cannot end a caller's loop. It returns `None`
+//! for an unlisted name and for a missing `Event-Name` alike; `event_type_value()`
+//! tells the two apart and keeps the name received.
 
 mod event_type;
 mod format;

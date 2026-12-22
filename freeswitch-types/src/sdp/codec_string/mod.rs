@@ -4,6 +4,11 @@
 //! and fmtp delimiter collisions. This module provides typed construction and
 //! round-trip-safe serialisation.
 //!
+//! The switch drops what exceeds its entry count or entry length without a log. Bulk
+//! operations here may pass those limits, because a later `dedup` can bring the string
+//! back under them; the caller runs `CodecString::check_deliverable` last, on the string
+//! it is about to send.
+//!
 //! Line numbers in this module index FreeSWITCH `v1.11.1`
 //! (`c2c59645f6911a76589e5008c4d73349ded44b65`).
 

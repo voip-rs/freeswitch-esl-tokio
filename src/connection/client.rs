@@ -1,3 +1,12 @@
+//! Commands an [`EslClient`] sends, and the event stream beside it.
+//!
+//! `resubscribe_from` never leaves a wanted event unsubscribed. Leaving `ALL`, it
+//! removes every event type the new subscription does not name instead of sending
+//! `nixevent ALL`, which clears the wanted ones too. The price is extra events, not
+//! missing ones: the `CUSTOM` subclasses `ALL` registered, and any type this crate does
+//! not list, keep arriving. A caller that wants an exact state takes `resubscribe` and
+//! its loss window.
+
 use std::borrow::Borrow;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
