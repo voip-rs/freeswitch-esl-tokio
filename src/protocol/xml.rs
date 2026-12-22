@@ -1,8 +1,45 @@
 //! XML event body parsing (quick_xml is confined to this module).
 
+use super::event_format::stacked_header_value;
 use super::{EslMessage, EslParser};
 use crate::error::{EslError, EslResult};
 use crate::event::EslEvent;
+use crate::headers::normalize_header_key;
+use crate::LossyValues;
+
+/// The header elements read so far under one name, one after the other.
+///
+/// The switch writes an array as such a run and marks it no other way. Repeats
+/// further apart are a header the event holds twice: the last one wins, as it
+/// does in a plain event.
+#[derive(Default)]
+struct HeaderRun {
+    tag: String,
+    items: Vec<String>,
+}
+
+impl HeaderRun {
+    fn push(&mut self, tag: String, item: String, event: &mut EslEvent) {
+        if self.tag != tag {
+            self.flush(event);
+            self.tag = tag;
+        }
+        self.items
+            .push(item);
+    }
+
+    fn flush(&mut self, event: &mut EslEvent) {
+        if !self
+            .items
+            .is_empty()
+        {
+            event.set_header(
+                std::mem::take(&mut self.tag),
+                stacked_header_value(std::mem::take(&mut self.items)),
+            );
+        }
+    }
+}
 
 impl EslParser {
     /// Box a quick_xml error as the source of `EslError::XmlError`, keeping the
@@ -23,6 +60,8 @@ impl EslParser {
     ///   <body>...</body>
     /// </event>
     /// ```
+    ///
+    /// Header values are percent-encoded, the body is not.
     // qual:allow(complexity, max_cyclomatic=20) reason: "one pull-parser state machine over shared flags"
     // qual:allow(srp, slm) reason: "one pull-parser state machine over shared flags"
     pub(super) fn parse_xml_event(&self, message: EslMessage) -> EslResult<EslEvent> {
@@ -41,6 +80,8 @@ impl EslParser {
         let mut event = EslEvent::new();
         let mut in_headers = false;
         let mut current_tag: Option<String> = None;
+        let mut run = HeaderRun::default();
+        let mut lossy_headers = LossyValues::default();
         let mut in_body = false;
         // quick-xml splits text around entity references ("Smith &amp; Jones"
         // arrives as Text, GeneralRef, Text), so fragments accumulate here and
@@ -64,13 +105,25 @@ impl EslParser {
                         _ => {}
                     }
                 }
+                Ok(XmlEvent::Empty(ref e)) if in_headers => {
+                    run.push(
+                        e.name()
+                            .as_ref()
+                            .to_string(),
+                        String::new(),
+                        &mut event,
+                    );
+                }
                 Ok(XmlEvent::End(ref e)) => {
                     let tag = e
                         .name()
                         .as_ref()
                         .to_string();
                     match tag.as_str() {
-                        "headers" => in_headers = false,
+                        "headers" => {
+                            run.flush(&mut event);
+                            in_headers = false;
+                        }
                         "body" => {
                             if !text_buf.is_empty() {
                                 event.set_body(std::mem::take(&mut text_buf));
@@ -78,12 +131,15 @@ impl EslParser {
                             in_body = false;
                         }
                         _ if in_headers => {
-                            if let Some(ref tag) = current_tag {
-                                if !text_buf.is_empty() {
-                                    event.set_header(tag.clone(), std::mem::take(&mut text_buf));
-                                }
+                            if let Some(tag) = current_tag.take() {
+                                let value = Self::decode_value(
+                                    &normalize_header_key(&tag),
+                                    &std::mem::take(&mut text_buf),
+                                    "event header",
+                                    Self::lossy_sink(self.strict_header_utf8, &mut lossy_headers),
+                                )?;
+                                run.push(tag, value, &mut event);
                             }
-                            current_tag = None;
                         }
                         _ => {}
                     }
@@ -103,6 +159,7 @@ impl EslParser {
             }
         }
 
+        event.set_lossy_values(lossy_headers);
         Self::carry_lossy_signal(&mut event, lossy_values, raw_body);
         Ok(event)
     }

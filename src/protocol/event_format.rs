@@ -6,7 +6,7 @@ use crate::{
     error::{EslError, EslResult},
     event::{EslEvent, EslEventType},
     headers::EventHeader,
-    LossyValues,
+    EslArray, LossyValues,
 };
 
 /// How [`decode_serialized_event`] reads a payload.
@@ -69,6 +69,24 @@ pub(crate) fn decode_serialized_event(
     }
 
     Ok(event)
+}
+
+/// The one string a plain event carries for a header holding `items`.
+///
+/// Joined as the switch joins them, not through [`EslArray`], which refuses
+/// items the switch writes all the same.
+pub(super) fn stacked_header_value(mut items: Vec<String>) -> String {
+    if items.len() == 1 {
+        return items.remove(0);
+    }
+    format!("{}{}", EslArray::PREFIX, items.join(EslArray::SEPARATOR))
+}
+
+fn json_text(value: serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(s) => s,
+        other => other.to_string(),
+    }
 }
 
 impl EslParser {
@@ -167,8 +185,13 @@ impl EslParser {
         let mut event = EslEvent::new();
         for (key, value) in map {
             let value_str = match value {
-                serde_json::Value::String(s) => s,
-                _ => value.to_string(),
+                serde_json::Value::Array(items) if !items.is_empty() => stacked_header_value(
+                    items
+                        .into_iter()
+                        .map(json_text)
+                        .collect(),
+                ),
+                value => json_text(value),
             };
             // FreeSWITCH puts the event body under a "_body" key in JSON events
             if key == "_body" {

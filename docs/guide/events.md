@@ -40,7 +40,7 @@ let cause = event.hangup_cause();       // Option<HangupCauseValue>
 
 A header value that isn't valid UTF-8 after percent-decoding (e.g. a Latin-1 byte in a dialed string or caller name) is decoded lossily (U+FFFD) by default rather than failing. The affected keys, with their unparsed on-wire value, are exposed as data on `event.lossy_values()` (events) and `response.lossy_values()` (the outbound `connect` reply, the only one FreeSWITCH percent-encodes) for the caller to log or recover -- the library never logs them itself. A hard `InvalidUtf8InHeader` error instead is opt-in with `EslConnectOptions::with_strict_header_utf8(true)`.
 
-Upstream FreeSWITCH serializes a plain event, a channel dump and a `connect` reply through `switch_url_encode`, which copies a `%` opening a valid `%XX` through unescaped, so such a value arrives decoded: a header holding `a%41b` reads `aAb`. Nothing on the wire tells the two apart. Subscribe with `EventFormat::Json` where a value can carry one; the 1.10.13 fork encodes every `%` and delivers it intact in either format.
+A header reads the same from an event in any `EventFormat`, one stacked on the switch included: its items arrive as one `ARRAY::` value. What the formats do not share is an escape in the value itself. Upstream FreeSWITCH serializes a plain or XML event, a channel dump and a `connect` reply through `switch_url_encode`, which copies a `%` opening a valid `%XX` through unescaped, so such a value arrives decoded: a header holding `a%41b` reads `aAb`. Nothing on the wire tells the two apart. Subscribe with `EventFormat::Json` where a value can carry one; the 1.10.13 fork encodes every `%` and delivers it intact in every format.
 
 ## Channel timetable
 
