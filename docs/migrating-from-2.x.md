@@ -163,6 +163,7 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 
 | 2.x | 3.0 |
 |---|---|
+| `sdp::codec::SdpCodec`, `sdp::codec_string::CodecString`, `sdp::error::SdpWarning` and every other path through the `available`, `codec`, `codec_string`, `codecs`, `error` and `options` submodules | the submodules are private: the same names directly under `sdp::` |
 | `SdpWarning::MalformedMediaSection`: a bad `a=rtpmap`, `a=fmtp` or RTP format emptied its section | removed; the section keeps everything else. An unreadable payload type in `a=rtpmap` or `a=fmtp` is `SdpWarning::PayloadAttributeIgnored { offset }`; an `a=rtpmap` with no readable rate, or an RTP format that is not a number below 128, is `SdpWarning::SwitchRejects` with `SwitchRejection::InvalidRtpmap` or `InvalidRtpFormat` |
 | `SdpWarning::NonCanonicalDirectionAttribute` for `a=SENDONLY` and other casings | removed; a direction attribute is read in any case, as the switch reads it, and the last one in a section wins |
 | `SdpCodecError::MalformedRtpmap`, `MalformedFmtp`, `NonNumericPayloadType` | removed; `parse` no longer fails on an attribute or a format, see the first row |

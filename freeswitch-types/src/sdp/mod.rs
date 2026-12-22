@@ -8,21 +8,15 @@
 //! Line numbers in this module index FreeSWITCH `v1.11.1`
 //! (`c2c59645f6911a76589e5008c4d73349ded44b65`).
 
-/// Loaded-implementation modelling: which codec-string entries survive matching.
-pub mod available;
-/// SDP media types and codec descriptors.
-pub mod codec;
-/// FreeSWITCH codec-string grammar: typed construction and round-trip serialisation.
-pub mod codec_string;
-/// Collection of codecs parsed from a complete SDP session description.
-pub mod codecs;
-/// Error and warning types for SDP codec parsing and codec-string construction.
-pub mod error;
-pub(crate) mod num;
-/// Options controlling which qualifiers are emitted when converting an SDP codec entry.
-pub mod options;
-pub(crate) mod session;
-pub(crate) mod static_payload;
+mod available;
+mod codec;
+mod codec_string;
+mod codecs;
+mod error;
+mod num;
+mod options;
+mod session;
+mod static_payload;
 
 pub use available::CodecImplementation;
 pub use codec::{
