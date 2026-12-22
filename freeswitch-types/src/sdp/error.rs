@@ -428,7 +428,7 @@ impl fmt::Display for UnmappedPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CodecStringWarning {
-    /// A qualifier could not be read and is omitted from its entry.
+    /// A qualifier could not be read and is unset on its entry.
     ///
     /// The strict parse ([`FromStr`](std::str::FromStr)) refuses the string instead, with
     /// [`CodecStringError::QualifierParseError`].

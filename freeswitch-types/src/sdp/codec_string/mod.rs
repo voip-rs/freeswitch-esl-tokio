@@ -298,8 +298,8 @@ impl CodecString {
     /// Behaves like the [`FromStr`] impl except that qualifier values that overflow
     /// `u32` or carry no recognised letter are recorded as
     /// [`CodecStringWarning::QualifierSkipped`] in `warnings` rather than returning
-    /// an error. The affected qualifier is omitted from the parsed entry. A slot
-    /// count over [`MAX_SWITCH_ENTRIES`](Self::MAX_SWITCH_ENTRIES) records
+    /// an error. The affected qualifier is unset on the parsed entry, whatever an
+    /// earlier part of it set, as the switch's `atoi` zeroes it. A slot count over [`MAX_SWITCH_ENTRIES`](Self::MAX_SWITCH_ENTRIES) records
     /// [`CodecStringWarning::Truncated`] and every entry is still returned.
     ///
     /// Use this when the input comes from a FreeSWITCH channel variable or any

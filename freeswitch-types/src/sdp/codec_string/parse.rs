@@ -76,7 +76,7 @@ pub(super) fn split_codec_string(s: &str) -> Result<Vec<String>, CodecStringErro
 ///
 /// `warnings = None` → strict: qualifier errors are returned as `Err`.
 /// `warnings = Some(acc)` → lenient: qualifier errors are pushed to `acc` and the
-/// qualifier is omitted from the entry.
+/// qualifier is unset on the entry.
 pub(super) fn parse_entry(
     token: &str,
     mut warnings: Option<&mut Vec<CodecStringWarning>>,
@@ -150,7 +150,7 @@ fn classify(part: &str) -> Option<Qualifier> {
 }
 
 /// The strict/lenient decision for a qualifier this parser cannot use: strict
-/// (`warnings = None`) fails, lenient records the fault and the part is skipped.
+/// (`warnings = None`) fails, lenient records the fault.
 fn qualifier_fault(
     part: &str,
     fault: QualifierFault,
@@ -168,7 +168,8 @@ fn qualifier_fault(
     }
 }
 
-/// Classify one `@`-delimited qualifier part and assign it.
+/// Classify one `@`-delimited qualifier part and assign it. An unreadable one unsets the field,
+/// as the switch's `atoi` zeroes what an earlier part set.
 fn apply_qualifier_part(
     entry: &mut CodecStringEntry,
     part: &str,
@@ -178,23 +179,23 @@ fn apply_qualifier_part(
         return qualifier_fault(part, QualifierFault::NoLetter, warnings);
     };
 
-    let Some(value) = atoi_prefix(part).0 else {
-        let fault = if part.starts_with(|c: char| c.is_ascii_digit()) {
-            QualifierFault::Overflow
-        } else {
-            QualifierFault::NoDigits
-        };
-        return qualifier_fault(part, fault, warnings);
-    };
+    let value = atoi_prefix(part).0;
+    *match qualifier {
+        Qualifier::Ptime => entry.ptime_mut(),
+        Qualifier::Rate => entry.rate_mut(),
+        Qualifier::Bitrate => entry.bitrate_mut(),
+        Qualifier::Channels => entry.channels_mut(),
+    } = value;
 
-    match qualifier {
-        Qualifier::Ptime => *entry.ptime_mut() = Some(value),
-        Qualifier::Rate => *entry.rate_mut() = Some(value),
-        Qualifier::Bitrate => *entry.bitrate_mut() = Some(value),
-        Qualifier::Channels => *entry.channels_mut() = Some(value),
+    if value.is_some() {
+        return Ok(());
     }
-
-    Ok(())
+    let fault = if part.starts_with(|c: char| c.is_ascii_digit()) {
+        QualifierFault::Overflow
+    } else {
+        QualifierFault::NoDigits
+    };
+    qualifier_fault(part, fault, warnings)
 }
 
 #[cfg(test)]

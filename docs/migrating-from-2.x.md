@@ -189,6 +189,7 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | `CodecString::parse_lenient(s, &mut Vec<SdpWarning>)`, with `SdpWarning::CodecStringQualifier { raw, reason }` and `CodecStringTruncated { entries, limit }` | takes `&mut Vec<CodecStringWarning>`: `QualifierSkipped { raw, fault }` and `Truncated { entries, limit }`, no longer variants of `SdpWarning` |
 | `reason: String` on `CodecStringError::QualifierParseError`, `SdpWarning::FmtpUnrepresentable` and `CodecNameUnrepresentable` | `fault`, a `QualifierFault`, `FmtpFault` or `CodecNameFault`, whose `Display` is the reason. `FmtpFault::DotWithoutModname` is the one a module name on the entry solves |
 | `UnmappedPayload`'s `Display` printed the media type of its section as the peer wrote it | a type the crate does not know is named by its length; read `media_type` for the text |
+| `CodecString::parse_lenient("PCMU@30i@xi")` kept 30 as the ptime | the unreadable repeat unsets it, still with a warning: the switch's second `atoi` zeroes it |
 | `CodecStringError::DotInFmtpWithoutModule` | `DotInFmtpWithoutModname`, matching `FmtpFault::DotWithoutModname` |
 | `SdpWarning::UnparseableNumericAttribute { attribute, raw_value }` | also carries `offset`, the byte offset of the attribute's line, the `a=fmtp` line for an fmtp parameter |
 | the struct variants of `CodecStringError`, `SdpCodecError` and `SdpWarning` matched on every field and could be built | `#[non_exhaustive]`: a match takes `..`, and a test obtains one from a parse |
