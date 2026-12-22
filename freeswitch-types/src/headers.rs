@@ -227,6 +227,12 @@ impl EventHeaderName for EventHeader {
     }
 }
 
+impl<T: EventHeaderName + ?Sized> EventHeaderName for &T {
+    fn as_str(&self) -> &str {
+        (**self).as_str()
+    }
+}
+
 /// Return a lowercase case-alias for `key` when case-insensitive aliasing applies.
 ///
 /// The aliasing rule: keys containing `_` (channel variables such as

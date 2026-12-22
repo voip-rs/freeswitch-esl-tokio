@@ -56,6 +56,16 @@ pub trait VariableName {
     }
 }
 
+impl<T: VariableName + ?Sized> VariableName for &T {
+    fn as_str(&self) -> &str {
+        (**self).as_str()
+    }
+
+    fn header_name(&self) -> String {
+        (**self).header_name()
+    }
+}
+
 /// Forwards to the inherent `as_str()` a `define_header_enum!` enum already has.
 macro_rules! impl_variable_name {
     ($($enum:ident),+ $(,)?) => {

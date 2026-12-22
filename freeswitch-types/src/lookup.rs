@@ -29,6 +29,7 @@ use crate::channel::{
     channel_driver, AnswerState, CallDirection, CallState, ChannelState, ChannelTimetable,
     HangupCause, HangupCauseValue, ParseAnswerStateError, ParseCallDirectionError,
     ParseCallStateError, ParseChannelStateError, ParseHangupCauseError, ParseTimetableError,
+    TimetablePrefix,
 };
 #[cfg(feature = "esl")]
 use crate::event::{EslEventPriority, ParsePriorityError};
@@ -44,7 +45,9 @@ use crate::variables::{
     SofiaVariable, VariableName,
 };
 use sip_header_catalog::SipHeaderRows;
+use std::rc::Rc;
 use std::str::FromStr;
+use std::sync::Arc;
 
 /// Wire key of a channel variable: the [`VARIABLE_PREFIX`](crate::VARIABLE_PREFIX)
 /// ahead of its bare name.
@@ -60,6 +63,16 @@ pub fn variable_key(name: &str) -> String {
 fn parse_opt<T: FromStr>(raw: Option<&str>) -> Result<Option<T>, T::Err> {
     raw.map(str::parse)
         .transpose()
+}
+
+/// First of `names` that `store` carries, for the accessors a trait object has.
+fn first_present<S: HeaderLookup + ?Sized, H: EventHeaderName>(
+    store: &S,
+    names: impl IntoIterator<Item = H>,
+) -> Option<&str> {
+    names
+        .into_iter()
+        .find_map(|name| store.header_str(name.as_str()))
 }
 
 parse_error! { ParseSipStatusCodeError("SIP status code"); }
@@ -128,6 +141,13 @@ fn numeric_header<T: FromStr>(
 /// wrapping) should use [`EslHeaders`](crate::EslHeaders), whose rows have
 /// those quirks peeled.
 ///
+/// A `&T`, `Box<T>`, `Rc<T>` or `Arc<T>` over a store is a store too, and so is
+/// `dyn HeaderLookup`, which has every accessor but the generic ones (`header`,
+/// `variable`, `first_header`, `timetable`). Those are called on a pointer to it:
+/// `(&store).header(EventHeader::UniqueId)` for a `store: &dyn HeaderLookup`.
+/// Through a pointer they read `header_str` and `variable_str`, so a store
+/// overriding one of the four is not heard there; every other override is.
+///
 /// This trait must be in scope to call its methods on `EslEvent` -- including
 /// `unique_id()`, `hangup_cause()`, and `channel_state()`. Import it directly
 /// or via the prelude:
@@ -192,12 +212,18 @@ pub trait HeaderLookup: SipHeaderRows {
 
     /// Look up a header by a typed name: an [`EventHeader`], or a consumer enum
     /// implementing [`EventHeaderName`].
-    fn header(&self, name: impl EventHeaderName) -> Option<&str> {
+    fn header(&self, name: impl EventHeaderName) -> Option<&str>
+    where
+        Self: Sized,
+    {
         self.header_str(name.as_str())
     }
 
     /// Look up a channel variable by its typed enum variant.
-    fn variable(&self, name: impl VariableName) -> Option<&str> {
+    fn variable(&self, name: impl VariableName) -> Option<&str>
+    where
+        Self: Sized,
+    {
         self.variable_str(name.as_str())
     }
 
@@ -206,15 +232,16 @@ pub trait HeaderLookup: SipHeaderRows {
     /// For a field the switch spells more than one way: each spelling is its
     /// own [`EventHeader`] variant (or a consumer enum's), and this unions them
     /// without deciding which event carries which.
-    fn first_header<H: EventHeaderName, const N: usize>(&self, names: [H; N]) -> Option<&str> {
-        names
-            .into_iter()
-            .find_map(|name| self.header(name))
+    fn first_header<H: EventHeaderName, const N: usize>(&self, names: [H; N]) -> Option<&str>
+    where
+        Self: Sized,
+    {
+        first_present(self, names)
     }
 
     /// `Unique-ID` header, falling back to `Caller-Unique-ID`.
     fn unique_id(&self) -> Option<&str> {
-        self.first_header([EventHeader::UniqueId, EventHeader::CallerUniqueId])
+        first_present(self, [EventHeader::UniqueId, EventHeader::CallerUniqueId])
     }
 
     /// `Job-UUID` header from `bgapi` `BACKGROUND_JOB` events.
@@ -223,12 +250,12 @@ pub trait HeaderLookup: SipHeaderRows {
     /// `BACKGROUND_JOB` is fired globally, so seeing one you did not issue is
     /// routine rather than exceptional.
     fn job_uuid(&self) -> Option<&str> {
-        self.header(EventHeader::JobUuid)
+        self.header_str(EventHeader::JobUuid.as_str())
     }
 
     /// `Channel-Name` header (e.g. `sofia/internal/1000@domain`).
     fn channel_name(&self) -> Option<&str> {
-        self.header(EventHeader::ChannelName)
+        self.header_str(EventHeader::ChannelName.as_str())
     }
 
     /// Endpoint module the emitting channel belongs to, from its own
@@ -250,7 +277,7 @@ pub trait HeaderLookup: SipHeaderRows {
     /// the call, so this reads `Some` on a survivor that never was one. That
     /// question is [`LoopbackChannelName`](crate::variables::LoopbackChannelName)'s.
     fn loopback_leg(&self) -> Result<Option<LoopbackLeg>, ParseLoopbackLegError> {
-        parse_opt(self.variable(LoopbackVariable::LoopbackLeg))
+        parse_opt(self.variable_str(LoopbackVariable::LoopbackLeg.as_str()))
     }
 
     /// `read_result` variable, outcome of the last digit read.
@@ -258,7 +285,7 @@ pub trait HeaderLookup: SipHeaderRows {
     /// `Ok(None)` means no read completed its status mapping, not that the
     /// caller hung up; see [`ReadResult`] for what each value does not say.
     fn read_result(&self) -> Result<Option<ReadResult>, ParseReadResultError> {
-        parse_opt(self.variable(ChannelVariable::ReadResult))
+        parse_opt(self.variable_str(ChannelVariable::ReadResult.as_str()))
     }
 
     /// `sip_hangup_disposition` variable, which SIP message ended this leg.
@@ -269,42 +296,42 @@ pub trait HeaderLookup: SipHeaderRows {
     fn sip_hangup_disposition(
         &self,
     ) -> Result<Option<SipHangupDisposition>, ParseSipHangupDispositionError> {
-        parse_opt(self.variable(SofiaVariable::SipHangupDisposition))
+        parse_opt(self.variable_str(SofiaVariable::SipHangupDisposition.as_str()))
     }
 
     /// `Caller-Caller-ID-Number` header.
     fn caller_id_number(&self) -> Option<&str> {
-        self.header(EventHeader::CallerCallerIdNumber)
+        self.header_str(EventHeader::CallerCallerIdNumber.as_str())
     }
 
     /// `Caller-Caller-ID-Name` header.
     fn caller_id_name(&self) -> Option<&str> {
-        self.header(EventHeader::CallerCallerIdName)
+        self.header_str(EventHeader::CallerCallerIdName.as_str())
     }
 
     /// `Caller-Destination-Number` header.
     fn destination_number(&self) -> Option<&str> {
-        self.header(EventHeader::CallerDestinationNumber)
+        self.header_str(EventHeader::CallerDestinationNumber.as_str())
     }
 
     /// `Caller-Callee-ID-Number` header.
     fn callee_id_number(&self) -> Option<&str> {
-        self.header(EventHeader::CallerCalleeIdNumber)
+        self.header_str(EventHeader::CallerCalleeIdNumber.as_str())
     }
 
     /// `Caller-Callee-ID-Name` header.
     fn callee_id_name(&self) -> Option<&str> {
-        self.header(EventHeader::CallerCalleeIdName)
+        self.header_str(EventHeader::CallerCalleeIdName.as_str())
     }
 
     /// `Channel-Presence-ID` header (e.g. `1000@example.com`).
     fn channel_presence_id(&self) -> Option<&str> {
-        self.header(EventHeader::ChannelPresenceId)
+        self.header_str(EventHeader::ChannelPresenceId.as_str())
     }
 
     /// `Presence-Call-Direction` header, parsed into a [`CallDirection`].
     fn presence_call_direction(&self) -> Result<Option<CallDirection>, ParseCallDirectionError> {
-        parse_opt(self.header(EventHeader::PresenceCallDirection))
+        parse_opt(self.header_str(EventHeader::PresenceCallDirection.as_str()))
     }
 
     /// `Event-Date-Timestamp` header (microseconds since epoch).
@@ -312,7 +339,7 @@ pub trait HeaderLookup: SipHeaderRows {
     /// Returns `Ok(None)` if the header is absent, `Err` if present but unparseable.
     fn event_date_timestamp(&self) -> Result<Option<u64>, ParseNumericHeaderError> {
         let header = EventHeader::EventDateTimestamp;
-        numeric_header(header, self.header(header))
+        numeric_header(header, self.header_str(header.as_str()))
     }
 
     /// `Event-Sequence` header (sequential event counter).
@@ -320,7 +347,7 @@ pub trait HeaderLookup: SipHeaderRows {
     /// Returns `Ok(None)` if the header is absent, `Err` if present but unparseable.
     fn event_sequence(&self) -> Result<Option<u64>, ParseNumericHeaderError> {
         let header = EventHeader::EventSequence;
-        numeric_header(header, self.header(header))
+        numeric_header(header, self.header_str(header.as_str()))
     }
 
     /// `DTMF-Duration` header: how long the digit lasted, in units of 1/8 ms, so
@@ -329,19 +356,19 @@ pub trait HeaderLookup: SipHeaderRows {
     /// Returns `Ok(None)` if the header is absent, `Err` if present but unparseable.
     fn dtmf_duration(&self) -> Result<Option<u32>, ParseNumericHeaderError> {
         let header = EventHeader::DtmfDuration;
-        numeric_header(header, self.header(header))
+        numeric_header(header, self.header_str(header.as_str()))
     }
 
     /// `DTMF-Source` header: `INBAND_AUDIO`, `RTP`, `ENDPOINT` (signaling), `APP`
     /// (injected by an application) or `UNKNOWN`.
     fn dtmf_source(&self) -> Option<&str> {
-        self.header(EventHeader::DtmfSource)
+        self.header_str(EventHeader::DtmfSource.as_str())
     }
 
     /// The `Hangup-Cause` header; a name this crate does not list is kept as
     /// [`HangupCauseValue::Unrecognized`]. `None` if the header is absent.
     fn hangup_cause(&self) -> Option<HangupCauseValue> {
-        self.header(EventHeader::HangupCause)
+        self.header_str(EventHeader::HangupCause.as_str())
             .map(|name| match name.parse::<HangupCause>() {
                 Ok(cause) => HangupCauseValue::Known(cause),
                 Err(_) => HangupCauseValue::Unrecognized(name.into()),
@@ -366,18 +393,18 @@ pub trait HeaderLookup: SipHeaderRows {
     /// resigned, and matching one of them silently mis-disposes every call
     /// that took the other.
     fn loopback_resignation(&self) -> Option<LoopbackResignation<'_>> {
-        self.variable(LoopbackVariable::LoopbackHangupCause)
+        self.variable_str(LoopbackVariable::LoopbackHangupCause.as_str())
             .map(|cause| {
                 LoopbackResignation::new(
                     cause,
-                    self.variable(LoopbackVariable::LoopbackBowoutOtherUuid),
+                    self.variable_str(LoopbackVariable::LoopbackBowoutOtherUuid.as_str()),
                 )
             })
     }
 
     /// `Event-Subclass` header for `CUSTOM` events (e.g. `sofia::register`).
     fn event_subclass(&self) -> Option<&str> {
-        self.header(EventHeader::EventSubclass)
+        self.header_str(EventHeader::EventSubclass.as_str())
     }
 
     /// Parse `Event-Subclass` as a typed [`SofiaEventSubclass`].
@@ -392,7 +419,7 @@ pub trait HeaderLookup: SipHeaderRows {
 
     /// `Gateway` header from `sofia::gateway_state` / `sofia::gateway_add` events.
     fn gateway(&self) -> Option<&str> {
-        self.header(EventHeader::Gateway)
+        self.header_str(EventHeader::Gateway.as_str())
     }
 
     /// Sofia profile name, from whichever of the two wire spellings the event
@@ -406,23 +433,26 @@ pub trait HeaderLookup: SipHeaderRows {
     /// The spelling does not follow from the event type, so use
     /// `header(EventHeader::…)` when a spelling-exact lookup is what you want.
     fn profile_name(&self) -> Option<&str> {
-        self.first_header([EventHeader::ProfileName, EventHeader::ProfileNameSnake])
+        first_present(
+            self,
+            [EventHeader::ProfileName, EventHeader::ProfileNameSnake],
+        )
     }
 
     /// `module_name` header -- the literal `mod_sofia` on the events above.
     fn module_name(&self) -> Option<&str> {
-        self.header(EventHeader::ModuleName)
+        self.header_str(EventHeader::ModuleName.as_str())
     }
 
     /// `profile_uri` header -- bind URL of the profile named by
     /// [`profile_name()`](Self::profile_name).
     fn profile_uri(&self) -> Option<&str> {
-        self.header(EventHeader::ProfileUri)
+        self.header_str(EventHeader::ProfileUri.as_str())
     }
 
     /// `Phrase` header (SIP reason phrase) from sofia state events.
     fn phrase(&self) -> Option<&str> {
-        self.header(EventHeader::Phrase)
+        self.header_str(EventHeader::Phrase.as_str())
     }
 
     /// `Status` header (SIP response code) from `sofia::gateway_state` and
@@ -431,7 +461,7 @@ pub trait HeaderLookup: SipHeaderRows {
     /// Three digits, first one nonzero (RFC 3261 §7.2). 9xx is accepted: sofia-sip's
     /// nua reports its own failures as 9xx, and these events carry them.
     fn sip_status_code(&self) -> Result<Option<u16>, ParseSipStatusCodeError> {
-        self.header(EventHeader::Status)
+        self.header_str(EventHeader::Status.as_str())
             .map(parse_sip_status_code)
             .transpose()
     }
@@ -440,7 +470,7 @@ pub trait HeaderLookup: SipHeaderRows {
     ///
     /// Returns `Ok(None)` if absent, `Err` if present but unparseable.
     fn gateway_reg_state(&self) -> Result<Option<GatewayRegState>, ParseGatewayRegStateError> {
-        parse_opt(self.header(EventHeader::State))
+        parse_opt(self.header_str(EventHeader::State.as_str()))
     }
 
     /// Parse `Ping-Status` as a [`GatewayPingStatus`].
@@ -450,7 +480,7 @@ pub trait HeaderLookup: SipHeaderRows {
     fn gateway_ping_status(
         &self,
     ) -> Result<Option<GatewayPingStatus>, ParseGatewayPingStatusError> {
-        parse_opt(self.header(EventHeader::PingStatus))
+        parse_opt(self.header_str(EventHeader::PingStatus.as_str()))
     }
 
     /// Parse `Ping-Status` as a [`SipUserPingStatus`].
@@ -460,7 +490,7 @@ pub trait HeaderLookup: SipHeaderRows {
     fn sip_user_ping_status(
         &self,
     ) -> Result<Option<SipUserPingStatus>, ParseSipUserPingStatusError> {
-        parse_opt(self.header(EventHeader::PingStatus))
+        parse_opt(self.header_str(EventHeader::PingStatus.as_str()))
     }
 
     /// `pl_data` header -- SIP NOTIFY body content from `NOTIFY_IN` events.
@@ -469,26 +499,26 @@ pub trait HeaderLookup: SipHeaderRows {
     /// For NG9-1-1 events this is the inner object without the wrapper key
     /// (FreeSWITCH strips it).
     fn pl_data(&self) -> Option<&str> {
-        self.header(EventHeader::PlData)
+        self.header_str(EventHeader::PlData.as_str())
     }
 
     /// `event` header -- SIP event package name from `NOTIFY_IN` events.
     ///
     /// Examples: `emergency-AbandonedCall`, `emergency-ServiceState`.
     fn sip_event(&self) -> Option<&str> {
-        self.header(EventHeader::SipEvent)
+        self.header_str(EventHeader::SipEvent.as_str())
     }
 
     /// `gateway_name` header -- gateway that received a SIP NOTIFY.
     fn gateway_name(&self) -> Option<&str> {
-        self.header(EventHeader::GatewayName)
+        self.header_str(EventHeader::GatewayName.as_str())
     }
 
     /// Parse the `Channel-State` header into a [`ChannelState`].
     ///
     /// Returns `Ok(None)` if the header is absent, `Err` if present but unparseable.
     fn channel_state(&self) -> Result<Option<ChannelState>, ParseChannelStateError> {
-        parse_opt(self.header(EventHeader::ChannelState))
+        parse_opt(self.header_str(EventHeader::ChannelState.as_str()))
     }
 
     /// Parse the `Channel-State-Number` header into a [`ChannelState`].
@@ -499,7 +529,7 @@ pub trait HeaderLookup: SipHeaderRows {
     /// (`running_state`) during teardown, so it is not the end-of-life signal --
     /// see [`is_terminal_channel_state`](Self::is_terminal_channel_state).
     fn channel_state_number(&self) -> Result<Option<ChannelState>, ParseChannelStateError> {
-        let Some(raw) = self.header(EventHeader::ChannelStateNumber) else {
+        let Some(raw) = self.header_str(EventHeader::ChannelStateNumber.as_str()) else {
             return Ok(None);
         };
         let rejected = || ParseChannelStateError(raw.to_string());
@@ -530,21 +560,21 @@ pub trait HeaderLookup: SipHeaderRows {
     ///
     /// Returns `Ok(None)` if the header is absent, `Err` if present but unparseable.
     fn call_state(&self) -> Result<Option<CallState>, ParseCallStateError> {
-        parse_opt(self.header(EventHeader::ChannelCallState))
+        parse_opt(self.header_str(EventHeader::ChannelCallState.as_str()))
     }
 
     /// Parse the `Answer-State` header into an [`AnswerState`].
     ///
     /// Returns `Ok(None)` if the header is absent, `Err` if present but unparseable.
     fn answer_state(&self) -> Result<Option<AnswerState>, ParseAnswerStateError> {
-        parse_opt(self.header(EventHeader::AnswerState))
+        parse_opt(self.header_str(EventHeader::AnswerState.as_str()))
     }
 
     /// Parse the `Call-Direction` header into a [`CallDirection`].
     ///
     /// Returns `Ok(None)` if the header is absent, `Err` if present but unparseable.
     fn call_direction(&self) -> Result<Option<CallDirection>, ParseCallDirectionError> {
-        parse_opt(self.header(EventHeader::CallDirection))
+        parse_opt(self.header_str(EventHeader::CallDirection.as_str()))
     }
 
     /// Parse the `priority` header value.
@@ -552,27 +582,144 @@ pub trait HeaderLookup: SipHeaderRows {
     /// Returns `Ok(None)` if the header is absent, `Err` if present but unparseable.
     #[cfg(feature = "esl")]
     fn priority(&self) -> Result<Option<EslEventPriority>, ParsePriorityError> {
-        parse_opt(self.header(EventHeader::Priority))
+        parse_opt(self.header_str(EventHeader::Priority.as_str()))
     }
 
     /// Extract timetable from timestamp headers with the given prefix.
     ///
     /// Returns `Ok(None)` if no timestamp headers with this prefix are present.
     /// Returns `Err` if a header is present but contains an invalid value.
-    fn timetable(&self, prefix: &str) -> Result<Option<ChannelTimetable>, ParseTimetableError> {
+    ///
+    /// Takes a [`TimetablePrefix`], or a raw string for a prefix it does not list.
+    fn timetable(
+        &self,
+        prefix: impl AsRef<str>,
+    ) -> Result<Option<ChannelTimetable>, ParseTimetableError>
+    where
+        Self: Sized,
+    {
         ChannelTimetable::from_lookup(prefix, |key| self.header_str(key))
     }
 
     /// Caller-leg channel timetable (`Caller-*-Time` headers).
     fn caller_timetable(&self) -> Result<Option<ChannelTimetable>, ParseTimetableError> {
-        self.timetable("Caller")
+        ChannelTimetable::from_lookup(TimetablePrefix::Caller, |key| self.header_str(key))
     }
 
     /// Other-leg channel timetable (`Other-Leg-*-Time` headers).
     fn other_leg_timetable(&self) -> Result<Option<ChannelTimetable>, ParseTimetableError> {
-        self.timetable("Other-Leg")
+        ChannelTimetable::from_lookup(TimetablePrefix::OtherLeg, |key| self.header_str(key))
     }
 }
+
+/// The non-generic accessors of a wrapper, each handed to the store behind it.
+macro_rules! forward_accessors {
+    ($($(#[$attr:meta])* $accessor:ident -> $ret:ty;)+) => {
+        $(
+            $(#[$attr])*
+            fn $accessor(&self) -> $ret {
+                (**self).$accessor()
+            }
+        )+
+    };
+}
+
+/// `HeaderLookup` for pointers to a store.
+///
+/// The lint is the check that an accessor added to the trait is forwarded too.
+macro_rules! forward_header_lookup {
+    ($($Pointer:ty),+ $(,)?) => {
+        $(
+            #[deny(clippy::missing_trait_methods)]
+            impl<T: HeaderLookup + ?Sized> HeaderLookup for $Pointer {
+                fn header_str(&self, name: &str) -> Option<&str> {
+                    (**self).header_str(name)
+                }
+
+                fn variable_str(&self, name: &str) -> Option<&str> {
+                    (**self).variable_str(name)
+                }
+
+                // T may be unsized, where its own generic methods cannot be called.
+                fn header(&self, name: impl EventHeaderName) -> Option<&str> {
+                    self.header_str(name.as_str())
+                }
+
+                fn variable(&self, name: impl VariableName) -> Option<&str> {
+                    self.variable_str(name.as_str())
+                }
+
+                fn first_header<H: EventHeaderName, const N: usize>(
+                    &self,
+                    names: [H; N],
+                ) -> Option<&str> {
+                    first_present(self, names)
+                }
+
+                fn timetable(
+                    &self,
+                    prefix: impl AsRef<str>,
+                ) -> Result<Option<ChannelTimetable>, ParseTimetableError> {
+                    ChannelTimetable::from_lookup(prefix, |key| self.header_str(key))
+                }
+
+                forward_accessors! {
+                    unique_id -> Option<&str>;
+                    job_uuid -> Option<&str>;
+                    channel_name -> Option<&str>;
+                    channel_driver -> Option<&str>;
+                    loopback_leg -> Result<Option<LoopbackLeg>, ParseLoopbackLegError>;
+                    read_result -> Result<Option<ReadResult>, ParseReadResultError>;
+                    sip_hangup_disposition
+                        -> Result<Option<SipHangupDisposition>, ParseSipHangupDispositionError>;
+                    caller_id_number -> Option<&str>;
+                    caller_id_name -> Option<&str>;
+                    destination_number -> Option<&str>;
+                    callee_id_number -> Option<&str>;
+                    callee_id_name -> Option<&str>;
+                    channel_presence_id -> Option<&str>;
+                    presence_call_direction
+                        -> Result<Option<CallDirection>, ParseCallDirectionError>;
+                    event_date_timestamp -> Result<Option<u64>, ParseNumericHeaderError>;
+                    event_sequence -> Result<Option<u64>, ParseNumericHeaderError>;
+                    dtmf_duration -> Result<Option<u32>, ParseNumericHeaderError>;
+                    dtmf_source -> Option<&str>;
+                    hangup_cause -> Option<HangupCauseValue>;
+                    loopback_resignation -> Option<LoopbackResignation<'_>>;
+                    event_subclass -> Option<&str>;
+                    sofia_event_subclass
+                        -> Result<Option<SofiaEventSubclass>, ParseSofiaEventSubclassError>;
+                    gateway -> Option<&str>;
+                    profile_name -> Option<&str>;
+                    module_name -> Option<&str>;
+                    profile_uri -> Option<&str>;
+                    phrase -> Option<&str>;
+                    sip_status_code -> Result<Option<u16>, ParseSipStatusCodeError>;
+                    gateway_reg_state -> Result<Option<GatewayRegState>, ParseGatewayRegStateError>;
+                    gateway_ping_status
+                        -> Result<Option<GatewayPingStatus>, ParseGatewayPingStatusError>;
+                    sip_user_ping_status
+                        -> Result<Option<SipUserPingStatus>, ParseSipUserPingStatusError>;
+                    pl_data -> Option<&str>;
+                    sip_event -> Option<&str>;
+                    gateway_name -> Option<&str>;
+                    channel_state -> Result<Option<ChannelState>, ParseChannelStateError>;
+                    channel_state_number -> Result<Option<ChannelState>, ParseChannelStateError>;
+                    is_terminal_channel_state -> Result<bool, ParseChannelStateError>;
+                    call_state -> Result<Option<CallState>, ParseCallStateError>;
+                    answer_state -> Result<Option<AnswerState>, ParseAnswerStateError>;
+                    call_direction -> Result<Option<CallDirection>, ParseCallDirectionError>;
+                    #[cfg(feature = "esl")]
+                    priority -> Result<Option<EslEventPriority>, ParsePriorityError>;
+                    caller_timetable -> Result<Option<ChannelTimetable>, ParseTimetableError>;
+                    other_leg_timetable -> Result<Option<ChannelTimetable>, ParseTimetableError>;
+                }
+            }
+        )+
+    };
+}
+
+forward_header_lookup!(&T, Box<T>, Rc<T>, Arc<T>);
 
 // No impl on a bare `HashMap` or `IndexMap`: an exact-key map breaks the case
 // contract in this module's notes. Wrap in `EslHeaders`.
@@ -1593,6 +1740,211 @@ mod tests {
         ]);
         for (name, _, unparseable_is_err) in TYPED_ACCESSORS {
             assert!(unparseable_is_err(&s), "{name}");
+        }
+    }
+
+    /// Calls every `HeaderLookup` method with sip-header's trait in scope too, so a
+    /// name the two share fails to compile here before it does in a consumer.
+    mod beside_sip_header_lookup {
+        use super::*;
+        use crate::EslEvent;
+        use sip_header::SipHeaderLookup;
+        use std::fmt::Debug;
+
+        fn event() -> EslEvent {
+            let mut event = EslEvent::new();
+            for (name, value) in [
+                ("Unique-ID", "uuid-1"),
+                ("Job-UUID", "job-1"),
+                ("Channel-Name", "sofia/internal/1000@example.com"),
+                ("variable_loopback_leg", "A"),
+                ("variable_loopback_hangup_cause", "bridge"),
+                ("variable_read_result", "timeout"),
+                ("variable_read_codec", "PCMU"),
+                ("variable_sip_hangup_disposition", "recv_cancel"),
+                ("Caller-Caller-ID-Number", "1000"),
+                ("Caller-Caller-ID-Name", "Alice"),
+                ("Caller-Destination-Number", "1001"),
+                ("Caller-Callee-ID-Number", "1002"),
+                ("Caller-Callee-ID-Name", "Bob"),
+                ("Channel-Presence-ID", "1000@example.com"),
+                ("Presence-Call-Direction", "outbound"),
+                ("Event-Date-Timestamp", "1700000001000000"),
+                ("Event-Sequence", "12345"),
+                ("DTMF-Duration", "2000"),
+                ("DTMF-Source", "RTP"),
+                ("Hangup-Cause", "USER_BUSY"),
+                ("Event-Subclass", "sofia::gateway_state"),
+                ("Gateway", "gw-1"),
+                ("profile_name", "external"),
+                ("module_name", "mod_sofia"),
+                ("profile_uri", "sip:mod_sofia@192.0.2.1:5060"),
+                ("Phrase", "OK"),
+                ("Status", "200"),
+                ("State", "REGED"),
+                ("Ping-Status", "UP"),
+                ("pl_data", "{}"),
+                ("event", "emergency-ServiceState"),
+                ("gateway_name", "gw-2"),
+                ("Channel-State", "CS_DESTROY"),
+                ("Channel-State-Number", "4"),
+                ("Channel-Call-State", "ACTIVE"),
+                ("Answer-State", "answered"),
+                ("Call-Direction", "inbound"),
+                ("priority", "HIGH"),
+                ("Caller-Channel-Created-Time", "1"),
+                ("Other-Leg-Channel-Created-Time", "2"),
+                ("Hunt-Channel-Created-Time", "3"),
+            ] {
+                event.set_header(name, value);
+            }
+            event
+        }
+
+        fn show(value: impl Debug) -> String {
+            format!("{value:?}")
+        }
+
+        fn every_method<S: HeaderLookup + SipHeaderLookup>(s: &S) -> Vec<String> {
+            let (job_uuid, leg) = (&EventHeader::JobUuid, &LoopbackVariable::LoopbackLeg);
+            vec![
+                show(s.header_str("Unique-ID")),
+                show(s.variable_str("read_codec")),
+                show(s.header(EventHeader::UniqueId)),
+                show(s.header(job_uuid)),
+                show(s.variable(ChannelVariable::ReadCodec)),
+                show(s.variable(leg)),
+                show(s.first_header([EventHeader::ProfileName, EventHeader::ProfileNameSnake])),
+                show(s.timetable(TimetablePrefix::Hunt)),
+                show(s.timetable("Hunt")),
+                show(s.unique_id()),
+                show(s.job_uuid()),
+                show(s.channel_name()),
+                show(s.channel_driver()),
+                show(s.loopback_leg()),
+                show(s.read_result()),
+                show(s.sip_hangup_disposition()),
+                show(s.caller_id_number()),
+                show(s.caller_id_name()),
+                show(s.destination_number()),
+                show(s.callee_id_number()),
+                show(s.callee_id_name()),
+                show(s.channel_presence_id()),
+                show(s.presence_call_direction()),
+                show(s.event_date_timestamp()),
+                show(s.event_sequence()),
+                show(s.dtmf_duration()),
+                show(s.dtmf_source()),
+                show(s.hangup_cause()),
+                show(s.loopback_resignation()),
+                show(s.event_subclass()),
+                show(s.sofia_event_subclass()),
+                show(s.gateway()),
+                show(s.profile_name()),
+                show(s.module_name()),
+                show(s.profile_uri()),
+                show(s.phrase()),
+                show(s.sip_status_code()),
+                show(s.gateway_reg_state()),
+                show(s.gateway_ping_status()),
+                show(s.sip_user_ping_status()),
+                show(s.pl_data()),
+                show(s.sip_event()),
+                show(s.gateway_name()),
+                show(s.channel_state()),
+                show(s.channel_state_number()),
+                show(s.is_terminal_channel_state()),
+                show(s.call_state()),
+                show(s.answer_state()),
+                show(s.call_direction()),
+                show(s.priority()),
+                show(s.caller_timetable()),
+                show(s.other_leg_timetable()),
+            ]
+        }
+
+        #[test]
+        fn a_pointer_or_a_trait_object_answers_as_the_store_does() {
+            let event = event();
+            let expected = every_method(&event);
+            for answer in &expected {
+                assert!(!answer.contains("None)"), "{answer}");
+                assert_ne!(answer, "None");
+            }
+
+            let object: &dyn HeaderLookup = &event;
+            assert_eq!(every_method(&&event), expected);
+            assert_eq!(every_method(&object), expected);
+            assert_eq!(every_method(&Box::new(event.clone())), expected);
+            assert_eq!(every_method(&Rc::new(event.clone())), expected);
+            assert_eq!(every_method(&Arc::new(event.clone())), expected);
+            let object: Box<dyn HeaderLookup + Send + Sync> = Box::new(event.clone());
+            assert_eq!(every_method(&object), expected);
+            let object: Rc<dyn HeaderLookup> = Rc::new(event.clone());
+            assert_eq!(every_method(&object), expected);
+            let object: Arc<dyn HeaderLookup + Send + Sync> = Arc::new(event);
+            assert_eq!(every_method(&object), expected);
+        }
+
+        #[test]
+        fn a_trait_object_is_read_directly() {
+            let event = event();
+            let object: &dyn HeaderLookup = &event;
+            assert_eq!(object.unique_id(), Some("uuid-1"));
+            assert_eq!(object.profile_name(), Some("external"));
+            assert_eq!(object.channel_state(), Ok(Some(ChannelState::CsDestroy)));
+            assert_eq!(
+                object
+                    .other_leg_timetable()
+                    .unwrap()
+                    .and_then(|t| t.created),
+                Some(2)
+            );
+            assert_eq!((&object).header(EventHeader::JobUuid), Some("job-1"));
+        }
+
+        /// A store answering `unique_id` its own way keeps doing so through a pointer.
+        #[test]
+        fn an_override_is_heard_through_a_pointer() {
+            struct Renamed(EslEvent);
+
+            impl SipHeaderRows for Renamed {
+                fn sip_header_rows_str<'a>(
+                    &'a self,
+                    name: &str,
+                ) -> Result<Vec<&'a str>, sip_header_catalog::RowError> {
+                    self.0
+                        .sip_header_rows_str(name)
+                }
+            }
+
+            impl HeaderLookup for Renamed {
+                fn header_str(&self, name: &str) -> Option<&str> {
+                    self.0
+                        .header_str(name)
+                }
+                fn variable_str(&self, name: &str) -> Option<&str> {
+                    self.0
+                        .variable_str(name)
+                }
+                fn unique_id(&self) -> Option<&str> {
+                    Some("overridden")
+                }
+            }
+
+            fn read(store: impl HeaderLookup) -> Option<String> {
+                store
+                    .unique_id()
+                    .map(str::to_string)
+            }
+
+            let expected = Some("overridden".to_string());
+            let store = Renamed(event());
+            assert_eq!(read(&store), expected);
+            assert_eq!(read(&store as &dyn HeaderLookup), expected);
+            assert_eq!(read(Rc::new(Renamed(event()))), expected);
+            assert_eq!(read(Arc::new(Renamed(event()))), expected);
+            assert_eq!(read(Box::new(store)), expected);
         }
     }
 }
