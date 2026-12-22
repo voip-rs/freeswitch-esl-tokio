@@ -12,7 +12,7 @@ use freeswitch_esl_tokio::commands::{
     DestinationEncoding, DialStringCarrier, ExecuteOn, LoopbackEndpoint, SofiaEndpoint,
     UserEndpoint, UuidGetVar, UuidKill, UuidSetVar,
 };
-use freeswitch_esl_tokio::variables::{SipHangupDisposition, SofiaVariable};
+use freeswitch_esl_tokio::variables::{MultipartBody, SipHangupDisposition, SofiaVariable};
 use freeswitch_esl_tokio::ExecuteOptions;
 use freeswitch_esl_tokio::{
     parse_channel_dump, Application, BridgeDialString, ChannelTimetable, ChannelVariable,
@@ -27,6 +27,7 @@ use live_common::{
 };
 use std::collections::HashSet;
 use std::time::Duration;
+use tokio::net::UdpSocket;
 use tokio::time::Instant;
 
 /// The dialplan extension every originate in this file dials.
@@ -1862,4 +1863,111 @@ async fn live_show_bootstrap_rebuilds_channel_create() {
         "the rebuilt channel disagrees: {:?}",
         differs
     );
+}
+
+/// Send an INVITE whose body is `parts`, and return its `sip_multipart` as the
+/// inbound leg's CHANNEL_HANGUP_COMPLETE carries it.
+async fn multipart_received(format: EventFormat, parts: &[(&str, &str)]) -> Option<String> {
+    let (client, mut events, _permit) = connect().await;
+    client
+        .subscribe_events(
+            format,
+            &[
+                EslEventType::ChannelCreate,
+                EslEventType::ChannelHangupComplete,
+            ],
+        )
+        .await
+        .unwrap();
+    let port = lab_lo_port(&client).await;
+    let call_id = create_uuid(&client).await;
+    let uac = UdpSocket::bind("127.0.0.1:0")
+        .await
+        .unwrap();
+    let from = uac
+        .local_addr()
+        .unwrap();
+    let body: String = parts
+        .iter()
+        .map(|(mime, data)| format!("--part\r\nContent-Type: {mime}\r\n\r\n{data}\r\n"))
+        .chain(["--part--\r\n".to_string()])
+        .collect();
+    let invite = format!(
+        "INVITE sip:9199@127.0.0.1:{port} SIP/2.0\r\n\
+         Via: SIP/2.0/UDP {from};branch=z9hG4bK{call_id};rport\r\n\
+         From: <sip:1000@example.com>;tag={call_id}\r\n\
+         To: <sip:9199@127.0.0.1:{port}>\r\n\
+         Call-ID: {call_id}\r\n\
+         CSeq: 1 INVITE\r\n\
+         Contact: <sip:1000@{from}>\r\n\
+         Max-Forwards: 70\r\n\
+         Content-Type: multipart/mixed;boundary=part\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    uac.send_to(invite.as_bytes(), format!("127.0.0.1:{port}"))
+        .await
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut reaped = None;
+    loop {
+        let evt = match tokio::time::timeout_at(deadline, events.recv()).await {
+            Ok(Some(Ok(evt))) => evt,
+            Ok(Some(Err(e))) => panic!("event error: {e}"),
+            Ok(None) => panic!("event stream closed"),
+            Err(_) => panic!("no CHANNEL_HANGUP_COMPLETE for {call_id}, reaped {reaped:?}"),
+        };
+        if evt.variable(SofiaVariable::SipCallId) != Some(call_id.as_str()) {
+            continue;
+        }
+        if evt.event_type() == Some(EslEventType::ChannelHangupComplete) {
+            return evt
+                .variable(SofiaVariable::SipMultipart)
+                .map(str::to_string);
+        }
+        if let Some(uuid) = evt.unique_id() {
+            kill_channel(&client, uuid).await;
+            reaped = Some(uuid.to_string());
+        }
+    }
+}
+
+/// `sip_multipart` is an `ARRAY::` value only from the second part on; a lone
+/// one is the bare entry. An INVITE without an SDP part is refused with 406, so
+/// the lone part here is the SDP.
+#[tokio::test]
+#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
+async fn live_multipart_reads_alike_from_one_part_or_several() {
+    let pidf = (
+        "application/pidf+xml",
+        "<presence entity=\"pres:1000@example.com\"><note>l'été, 50 % sûr</note></presence>",
+    );
+    let sdp = (
+        "application/sdp",
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 40000 RTP/AVP 0\r\n",
+    );
+    for format in [EventFormat::Json, EventFormat::Plain] {
+        for parts in [&[sdp][..], &[sdp, pidf]] {
+            let raw = multipart_received(format, parts)
+                .await
+                .expect("the leg has no sip_multipart");
+            let body = MultipartBody::parse(&raw)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{format}: not a multipart body: {raw:?}"));
+            let got: Vec<(&str, &str)> = body
+                .items()
+                .iter()
+                .map(|item| {
+                    (
+                        item.mime_type
+                            .as_str(),
+                        item.data
+                            .as_str(),
+                    )
+                })
+                .collect();
+            assert_eq!(got, parts, "{format}");
+        }
+    }
 }

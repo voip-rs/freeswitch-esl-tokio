@@ -291,11 +291,32 @@ mod tests {
             .is_empty());
     }
 
+    /// The switch writes one part bare, and nothing in it is a separator then.
     #[test]
-    fn non_array_returns_none() {
-        assert!(MultipartBody::parse("not an array")
+    fn a_lone_part_is_a_body_of_one() {
+        let body = MultipartBody::parse("application/pidf+xml:<presence>a|:b</presence>")
             .unwrap()
-            .is_none());
+            .expect("one part is a body");
+        assert_eq!(
+            body.items(),
+            [MultipartItem::new(
+                "application/pidf+xml",
+                "<presence>a|:b</presence>"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_value_without_a_type_is_refused() {
+        for value in ["not an array", "", "_undef_"] {
+            assert_eq!(
+                MultipartBody::parse(value),
+                Err(MultipartBodyError::MissingSeparator {
+                    index: 0,
+                    len: value.len(),
+                })
+            );
+        }
     }
 
     /// A part with no `:` is often a civic address or an SDP body, so the error
