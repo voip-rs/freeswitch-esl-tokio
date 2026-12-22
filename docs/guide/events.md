@@ -1,14 +1,4 @@
-# Reading euse freeswitch_esl_tokio::{ChannelTimetable, HeaderLookup, TimetablePrefix};
-
-// Works with any header store, not coupled to EslEvent; header_str resolves
-// a key in any casing, as the switch spells one header several ways:
-let timetable = ChannelTimetable::from_lookup(
-    TimetablePrefix::Caller,
-    |key| headers.header_str(key),
-)?;
-
-// Custom prefix for dynamic headers (e.g. "Hunt-Channel-Created-Time"):
-let hunt_tt = ChannelTimetable::from_lookup("Hunt", |key| headers.header_str(key))?;ents
+# Reading events
 
 ## Typed event accessors
 
@@ -29,11 +19,25 @@ if let Ok(Some(state)) = event.channel_state() {
 
 // String accessors return Option<&str>: None if the header is absent
 let cid = event.caller_id_number();     // Option<&str>
-// Typed accessors return Result<Option<T>, _> -- each accessor has its own parse-error type
+// Typed accessors return Result<Option<T>, _>; `?` turns any of their errors into an EslError
 let direction = event.call_direction(); // Result<Option<CallDirection>, _>
 // hangup_cause() keeps a name this crate does not list, so it never fails
 let cause = event.hangup_cause();       // Option<HangupCauseValue>
 # let _ = (cid, direction, cause);
+# }
+# fn main() {}
+```
+
+`event_type()` is `None` both for a message with no `Event-Name` and for an event this crate does not list, such as one a newer switch adds. `event_type_value()` tells them apart:
+
+```rust
+use freeswitch_esl_tokio::{EslEvent, EslEventTypeValue};
+# fn demo(event: &EslEvent) {
+match event.event_type_value() {
+    Some(EslEventTypeValue::Known(event_type)) => println!("{event_type}"),
+    Some(unlisted) => println!("not listed by this crate: {unlisted}"),
+    None => println!("no Event-Name"),
+}
 # }
 # fn main() {}
 ```
@@ -259,9 +263,9 @@ tell it is stalled right now.
 
 Two things bound where `BlockFor` is usable. The reader serves command replies
 from the same loop, and the switch stops reading our socket while its write to
-us is stalled, so a command issued during a stall fails and its late reply is
-discarded as stale — use it only on a connection that issues none, remembering
-that even an events-only connection issues commands when it subscribes and
-re-subscribes. And the budget belongs well short of the switch's own send-retry
+us is stalled, so a command issued during a stall can time out, its reply
+arriving later as an `EslError::LateReply` item — use it only on a connection
+that issues none, remembering that even an events-only connection issues
+commands when it subscribes and re-subscribes. And the budget belongs well short of the switch's own send-retry
 window: past that the switch abandons a half-written event and the stream
 desyncs, which is worse than a counted loss.

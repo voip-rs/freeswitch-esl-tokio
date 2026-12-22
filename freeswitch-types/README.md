@@ -8,7 +8,7 @@ FreeSWITCH protocol types. No async runtime dependency.
 Provides FreeSWITCH ESL types (channel state, events, commands, variables) for
 CDR parsing, config generation, command building, or channel variable
 validation without pulling in tokio. With `default-features = false`, the only
-dependencies are `sip-header-catalog` and `percent-encoding`.
+dependency is `sip-header-catalog`.
 
 SIP header names and the header row trait come from
 [`sip-header-catalog`](https://docs.rs/sip-header-catalog), re-exported at the
@@ -32,7 +32,7 @@ which re-exports everything from this crate.
 | `prelude` | `HeaderLookup`, the catalog's `SipHeaderRows`/`SipHeaderRowsExt`, and the header/variable enums, for a single glob import |
 | `sofia` | `SofiaChannelName` (borrow-based `sofia/<profile>/<user>@<host>` parser), `SofiaEventSubclass`, `GatewayRegState`, `SipUserPingStatus` |
 | `variables` | `ChannelVariable`, `CoreMediaVariable` (`unit()` → `RtpStatUnit`), `SofiaVariable`, `LoopbackVariable` (+ `LoopbackResignation`, the bowout marker, and `LoopbackChannelName`/`LoopbackLeg` — the name is the one field a resignation does not copy onto the surviving channel), `ConferenceVariable`, `SipPassthroughHeader` (unified `sip_h_*`/`sip_i_*`/etc. with `extract_from()`), `EslArray`, `MultipartBody`, `CarriedHeader` (the exhaustive mapping `SofiaVariable::carried_header()` returns from a channel variable to the SIP header(s) it carries) |
-| `event` | `EslEvent`, `EslEventType`, `EventFormat`, `EslEventPriority`, `LossyValues`/`LossyValue` (non-UTF-8 header-value signal) *(requires `esl` feature)* |
+| `event` | `EslEvent`, `EslEventType`, `EslEventTypeValue`, `EventFormat`, `EslEventPriority`, `LossyValues`/`LossyValue` (non-UTF-8 header-value signal) *(requires `esl` feature)* |
 | `commands` | `Originate`, `BridgeDialString`, `FlattenedDialString` (a switch-produced dial string read as the switch reads it), `UuidKill`, `UuidBridge`, endpoint types, `BlockParse`, `DialStringTarget` (carrier, parser revision and `^^X` argument separator) *(requires `esl` feature)* |
 | `version` | `FreeswitchVersion`, the version an application states it targets |
 | `sdp` | `CodecString`/`CodecStringEntry` (the FreeSWITCH codec-string grammar, parse and emit, with `dedup`/`simplify` ported from the switch), `SdpCodecs` (SDP offer → typed codec list, plus `SdpMediaSection` for every `m=` line the offer carried — held streams included — and `NonCodecPayload` for what the switch negotiates outside the string), `CodecImplementation` (filter a codec string against what a switch has loaded) *(requires `sdp` feature)* |

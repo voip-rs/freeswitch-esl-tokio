@@ -37,9 +37,9 @@ impl ChannelState {
     ///
     /// `CHANNEL_STATE` events carry no `variable_*` headers, so end-of-life
     /// detected here cannot be paired with any channel variable from the same
-    /// event. The variable-bearing terminal event is `CHANNEL_HANGUP_COMPLETE`,
-    /// which is also where `variable_hangup_cause` first appears --
-    /// `CHANNEL_HANGUP` carries only the `Hangup-Cause` header.
+    /// event. The last event that carries them is `CHANNEL_DESTROY`, just before.
+    /// `variable_hangup_cause` first appears on `CHANNEL_HANGUP_COMPLETE`;
+    /// `CHANNEL_HANGUP` gives the cause only in its `Hangup-Cause` header.
     pub fn is_terminal(&self) -> bool {
         matches!(self, Self::CsDestroy)
     }
@@ -259,8 +259,8 @@ wire_value! {
 ///
 /// Timestamps are epoch microseconds (`i64`). A value of `0` means the
 /// corresponding event never occurred (e.g., `hungup == Some(0)` means
-/// the channel has not hung up yet). `None` means the header was absent
-/// or unparseable.
+/// the channel has not hung up yet). `None` means the header was absent; one
+/// that does not parse fails the extraction with [`ParseTimetableError`].
 ///
 /// Extracted from ESL event headers using a prefix (typically `"Caller"`
 /// or `"Other-Leg"`). The wire header format is `{prefix}-{suffix}`.
