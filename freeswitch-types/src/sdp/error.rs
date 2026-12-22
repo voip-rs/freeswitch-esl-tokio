@@ -413,11 +413,14 @@ impl UnmappedPayload {
 
 impl fmt::Display for UnmappedPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "payload type {} in {} section has no rtpmap and is not a static type",
-            self.payload_type, self.media_type
-        )
+        write!(f, "payload type {} in ", self.payload_type)?;
+        match &self.media_type {
+            SdpMediaType::Other(peer) => {
+                write!(f, "a section of unknown type ({} bytes)", peer.len())?
+            }
+            known => write!(f, "{known} section")?,
+        }
+        f.write_str(" has no rtpmap and is not a static type")
     }
 }
 
