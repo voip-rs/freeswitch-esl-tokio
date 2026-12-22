@@ -257,8 +257,7 @@ command as a C string, so a NUL ends it early and the rest is dropped without
 an error. A user string carrying either runs a command the caller never wrote —
 `api("status\n\nevent plain ALL")` subscribes to every event — or a truncated
 one. `to_wire_format()` refuses CR, LF and NUL in every user-supplied field,
-command-builder headers included. An event body is framed by its length, so a line
-break is legal there and only a NUL is refused. The check sits at the wire
+command-builder headers included. The check sits at the wire
 boundary rather than at construction because builders render infallibly,
 and the wire is the only place these bytes are dangerous.
 

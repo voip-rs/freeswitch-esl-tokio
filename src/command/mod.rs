@@ -1,4 +1,8 @@
 //! Command execution and response handling
+//!
+//! Every caller string is refused a line break or NUL before anything is sent. An
+//! event body is framed by its length, so a line break is legal there and only a
+//! NUL, where the switch ends it, is refused.
 
 // qual:allow(coupling, sdp) reason: "channel dumps reuse the protocol decoder"
 use crate::{
