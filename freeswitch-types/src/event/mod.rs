@@ -11,6 +11,8 @@ mod subscription;
 
 pub use event_type::{EslEventType, ParseEventTypeError};
 pub use format::{EventFormat, ParseEventFormatError};
+#[doc(hidden)]
+pub use subscription::event_name_key;
 pub use subscription::{
     order_event_tokens, swallowed_event_types, EventSubscription, EventSubscriptionError,
     FilterHeaderFault,

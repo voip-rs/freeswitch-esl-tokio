@@ -8,6 +8,7 @@
 //! its loss window.
 
 use std::borrow::Borrow;
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -18,9 +19,11 @@ use tracing::{debug, info, warn};
 
 use crate::{
     command::{DivertMode, EslCommand, EslResponse, ExecuteOptions},
-    constants::{REPLY_COMMAND_NOT_FOUND, UNDEF_VALUE},
+    constants::{REPLY_COMMAND_NOT_FOUND, REPLY_NO_KEYWORDS, UNDEF_VALUE},
     error::{EslError, EslResult},
-    event::{EslEvent, EslEventType, EventFormat},
+    event::{
+        event_name_key, order_event_tokens, EslEvent, EslEventType, EventFormat, EventSubscription,
+    },
     headers::EventHeader,
     protocol::EslMessage,
     LogLevel,
@@ -380,7 +383,7 @@ impl EslClient {
     /// `EslEventType::Custom` on its own delivers **nothing**: FreeSWITCH gates
     /// custom events on the listener's subclass hash, and only `All` populates
     /// that wholesale. Name the subclasses you want on an
-    /// [`EventSubscription`](freeswitch_types::EventSubscription) and pass it to
+    /// [`EventSubscription`] and pass it to
     /// [`apply_subscription`](Self::apply_subscription):
     ///
     /// ```rust,no_run
@@ -398,7 +401,7 @@ impl EslClient {
         format: EventFormat,
         events: impl IntoIterator<Item = T>,
     ) -> EslResult<()> {
-        let sub = freeswitch_types::EventSubscription::new(format).with_events(events);
+        let sub = EventSubscription::new(format).with_events(events);
         self.send_subscription_events(&sub)
             .await?;
         info!("Subscribed to events with format {:?}", format);
@@ -409,10 +412,7 @@ impl EslClient {
     ///
     /// Does nothing if the subscription has no events, raw events, or custom
     /// subclasses. Delegates ALL-collapse to [`EventSubscription::to_event_string`].
-    async fn send_subscription_events(
-        &self,
-        sub: &freeswitch_types::EventSubscription,
-    ) -> EslResult<()> {
+    async fn send_subscription_events(&self, sub: &EventSubscription) -> EslResult<()> {
         if let Some(events_str) = sub.to_event_string() {
             let cmd = EslCommand::Events {
                 format: sub.format(),
@@ -425,7 +425,10 @@ impl EslClient {
     }
 
     /// Send ESL `filter` commands for each (header, value) pair.
-    async fn apply_filters(&self, filters: &[(String, String)]) -> EslResult<()> {
+    async fn apply_filters<'a>(
+        &self,
+        filters: impl IntoIterator<Item = &'a (String, String)>,
+    ) -> EslResult<()> {
         for (header, value) in filters {
             self.filter_raw(header, value)
                 .await?;
@@ -433,37 +436,9 @@ impl EslClient {
         Ok(())
     }
 
-    /// Send `nixevent` for strings present in `old` but absent from `new`.
-    ///
-    /// `prefix` is prepended to the joined event name list (use `"CUSTOM "` for
-    /// custom subclasses, `""` for plain event names).
-    async fn nixevent_str_diff<'a>(
-        &self,
-        old: &'a [String],
-        new: &'a [String],
-        prefix: &str,
-    ) -> EslResult<()> {
-        use std::collections::HashSet;
-        let new_set: HashSet<&str> = new
-            .iter()
-            .map(|s| s.as_str())
-            .collect();
-        let removed: Vec<&str> = old
-            .iter()
-            .map(|s| s.as_str())
-            .filter(|s| !new_set.contains(s))
-            .collect();
-        if !removed.is_empty() {
-            let nixevent_str = format!("{}{}", prefix, removed.join(" "));
-            self.send_nixevent(nixevent_str)
-                .await?;
-        }
-        Ok(())
-    }
-
     /// Subscribe to events using a raw event name string, sent verbatim.
     ///
-    /// Prefer [`EventSubscription`](freeswitch_types::EventSubscription): its
+    /// Prefer [`EventSubscription`]: its
     /// `custom_subclass()` covers `CUSTOM` subclasses and its `event_raw()`
     /// covers event types not yet in [`EslEventType`], and it orders the token
     /// list correctly. This method exists for a list neither can express.
@@ -528,7 +503,7 @@ impl EslClient {
         Ok(())
     }
 
-    /// Apply an [`EventSubscription`](freeswitch_types::EventSubscription) by sending its filters and event command.
+    /// Apply an [`EventSubscription`] by sending its filters and event command.
     ///
     /// Sends each filter via [`filter_raw`](Self::filter_raw), then subscribes
     /// to the configured events. Does nothing if the subscription is empty.
@@ -544,10 +519,7 @@ impl EslClient {
     ///
     /// The events go out as one command, so a refused token leaves the ones
     /// before it subscribed; see [`subscribe_events`](Self::subscribe_events).
-    pub async fn apply_subscription(
-        &self,
-        sub: &freeswitch_types::EventSubscription,
-    ) -> EslResult<()> {
+    pub async fn apply_subscription(&self, sub: &EventSubscription) -> EslResult<()> {
         self.apply_filters(sub.filters())
             .await?;
         self.send_subscription_events(sub)
@@ -573,7 +545,7 @@ impl EslClient {
     /// and uses `nixevent` to remove only the delta — new types are subscribed
     /// before old ones are removed, so no desired event type is ever
     /// unsubscribed.
-    pub async fn resubscribe(&self, sub: &freeswitch_types::EventSubscription) -> EslResult<()> {
+    pub async fn resubscribe(&self, sub: &EventSubscription) -> EslResult<()> {
         // Step 1: add new event types (additive, no gap yet)
         self.send_subscription_events(sub)
             .await?;
@@ -593,70 +565,67 @@ impl EslClient {
 
     /// Replace the current subscription using a diff against the old one.
     ///
-    /// Unlike [`resubscribe`](Self::resubscribe), this method produces
-    /// no event gap at all. It computes the difference between `old` and
-    /// `new` and applies only the minimal changes:
+    /// Adds what `new` names and `old` does not, then removes the rest, so an
+    /// event both let through is delivered the whole time:
     ///
-    /// 1. Subscribe to event types in `new` but not in `old` (additive)
-    /// 2. Replace filters (clear all, re-add new)
-    /// 3. `nixevent` event types in `old` but not in `new` (selective removal)
-    /// 4. `nixevent` custom subclasses in `old` but not in `new`
+    /// 1. `event` with everything in `new` (additive)
+    /// 2. `filter` for each filter only `new` has, then `filter delete` for each
+    ///    only `old` has; a `new` without filters clears every one at once
+    /// 3. `nixevent` for the event types and custom subclasses only `old` has
     ///
-    /// Because new subscriptions are applied before old ones are removed,
-    /// there is never a moment where a desired event type is unsubscribed.
+    /// Two cases do not end, or do not start, with exactly what `new` names:
+    ///
+    /// - Leaving [`EslEventType::All`], the `CUSTOM` subclasses it registered
+    ///   keep arriving, as does any event type this crate does not list.
+    /// - Going from no filter to several, the first one added narrows the stream
+    ///   to its own matches until the others are in.
     ///
     /// The caller must provide the old subscription that was previously
-    /// applied. If the old subscription doesn't match what the server
-    /// actually has (e.g. after a reconnection), use [`resubscribe`](Self::resubscribe)
-    /// instead.
+    /// applied. If it doesn't match what the server actually has (e.g. after a
+    /// reconnection), use [`resubscribe`](Self::resubscribe) instead. A filter
+    /// in neither subscription stays, unless `new` has none and `old` had some.
     ///
     /// A refused token in step 1 leaves the ones before it subscribed and
     /// skips the later steps; see [`subscribe_events`](Self::subscribe_events).
     pub async fn resubscribe_from(
         &self,
-        old: &freeswitch_types::EventSubscription,
-        new: &freeswitch_types::EventSubscription,
+        old: &EventSubscription,
+        new: &EventSubscription,
     ) -> EslResult<()> {
-        use std::collections::HashSet;
-
-        let old_types: HashSet<EslEventType> = old
-            .events()
-            .iter()
-            .copied()
-            .collect();
-        let new_types: HashSet<EslEventType> = new
-            .events()
-            .iter()
-            .copied()
-            .collect();
-
-        // Step 1: subscribe to added event types + custom subclasses
         self.send_subscription_events(new)
             .await?;
 
-        // Step 2: replace filters
-        self.filter_delete_all()
-            .await?;
-        self.apply_filters(new.filters())
+        self.replace_filters(old.filters(), new.filters())
             .await?;
 
-        // Step 3: nixevent removed typed event types
-        let removed_types: Vec<EslEventType> = old_types
-            .difference(&new_types)
-            .copied()
-            .collect();
-        if !removed_types.is_empty() {
-            self.nixevent(removed_types)
+        match removed_event_tokens(old, new) {
+            Some(removed) => none_known_is_removed(
+                self.send_nixevent(removed)
+                    .await,
+            ),
+            None => Ok(()),
+        }
+    }
+
+    async fn replace_filters(
+        &self,
+        old: &[(String, String)],
+        new: &[(String, String)],
+    ) -> EslResult<()> {
+        // Deleted one by one, the filters not yet gone would drop events that
+        // no filter at all lets through.
+        if new.is_empty() && !old.is_empty() {
+            return self
+                .filter_delete_all()
+                .await;
+        }
+        self.apply_filters(filters_only_in(new, old))
+            .await?;
+        for (header, value) in filters_only_in(old, new) {
+            self.filter_delete_raw(header, Some(value))
                 .await?;
         }
-
-        // Step 4: nixevent removed raw-named events
-        self.nixevent_str_diff(old.events_raw(), new.events_raw(), "")
-            .await?;
-
-        // Step 5: nixevent removed custom subclasses
-        self.nixevent_str_diff(old.custom_subclasses(), new.custom_subclasses(), "CUSTOM ")
-            .await
+        Ok(())
     }
 
     /// Execute application on channel.
@@ -795,7 +764,7 @@ impl EslClient {
                     .as_str()
             })
             .collect();
-        let s = freeswitch_types::event::order_event_tokens(names, []).join(" ");
+        let s = order_event_tokens(names, []).join(" ");
         self.send_nixevent(s)
             .await
     }
@@ -1267,6 +1236,80 @@ impl std::fmt::Display for SwallowedEventTypes {
 }
 
 impl std::error::Error for SwallowedEventTypes {}
+
+/// The `nixevent` list that leaves `new` subscribed after `old`, or `None` when
+/// `old` holds nothing `new` lacks.
+fn removed_event_tokens(old: &EventSubscription, new: &EventSubscription) -> Option<String> {
+    let all = EslEventType::All.as_str();
+    let mut kept: HashSet<String> = event_names(new)
+        .map(event_name_key)
+        .collect();
+    if kept.contains(all) {
+        return None;
+    }
+
+    // `nixevent ALL` clears the wanted types too, and `CUSTOM` only marks where
+    // the subclasses start.
+    kept.extend([EslEventType::All, EslEventType::Custom].map(|t| t.to_string()));
+    let left_all = event_names(old).any(|name| event_name_key(name) == all);
+    let every_type: &[EslEventType] = if left_all { EslEventType::ALL } else { &[] };
+    let types = every_type
+        .iter()
+        .map(|event| -> &str { event.as_str() })
+        .chain(event_names(old))
+        .filter(|name| kept.insert(event_name_key(name)));
+
+    let mut kept_subclasses: HashSet<&str> = new
+        .custom_subclasses()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let subclasses = old
+        .custom_subclasses()
+        .iter()
+        .map(String::as_str)
+        .filter(|subclass| kept_subclasses.insert(subclass));
+
+    let tokens = order_event_tokens(types, subclasses);
+    (!tokens.is_empty()).then(|| tokens.join(" "))
+}
+
+fn event_names(sub: &EventSubscription) -> impl Iterator<Item = &str> {
+    sub.events()
+        .iter()
+        .map(|event| -> &str { event.as_str() })
+        .chain(
+            sub.events_raw()
+                .iter()
+                .map(String::as_str),
+        )
+}
+
+/// The filters of `list` that `other` lacks: the switch folds the case of the
+/// header and compares the value exactly when it deletes one.
+fn filters_only_in<'a>(
+    list: &'a [(String, String)],
+    other: &'a [(String, String)],
+) -> impl Iterator<Item = &'a (String, String)> {
+    let key = |(header, value): &'a (String, String)| (header.to_ascii_lowercase(), value.as_str());
+    let mut seen: HashSet<_> = other
+        .iter()
+        .map(key)
+        .collect();
+    list.iter()
+        .filter(move |filter| seen.insert(key(filter)))
+}
+
+/// A switch that knows none of the names a removal lists never subscribed them.
+fn none_known_is_removed(removal: EslResult<()>) -> EslResult<()> {
+    match removal {
+        Err(EslError::CommandFailed { reply_text, .. }) if reply_text == REPLY_NO_KEYWORDS => {
+            debug!("nixevent named no event type this switch has");
+            Ok(())
+        }
+        other => other,
+    }
+}
 
 /// Whether a `getvar` reply means the variable is not set.
 fn getvar_is_unset(reply: &str) -> bool {

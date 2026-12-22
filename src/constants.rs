@@ -51,6 +51,10 @@ pub const REPLY_PREFIX_USAGE: &str = "-USAGE";
 /// not always a command it failed to recognise.
 pub const REPLY_COMMAND_NOT_FOUND: &str = "-ERR command not found";
 
+/// What `event` and `nixevent` answer when the switch knows none of the event
+/// types named.
+pub const REPLY_NO_KEYWORDS: &str = "-ERR no keywords supplied";
+
 /// Protocol framing header names (not event payload -- these stay as constants).
 pub const HEADER_CONTENT_TYPE: &str = "Content-Type";
 /// Protocol framing header: body length.

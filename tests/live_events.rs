@@ -879,6 +879,12 @@ async fn live_resubscribe_from_keeps_every_wanted_event() {
             true,
         ),
         (
+            "a type only one tree has, removed alone",
+            with_subclass().with_events([EslEventType::StartRecording, EslEventType::General]),
+            with_subclass().with_event(EslEventType::General),
+            false,
+        ),
+        (
             "raw to typed",
             with_subclass()
                 .with_event(EslEventType::Trap)

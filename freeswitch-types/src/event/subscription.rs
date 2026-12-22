@@ -225,6 +225,17 @@ fn is_custom_token(name: &str) -> bool {
     name.eq_ignore_ascii_case(CUSTOM_TOKEN)
 }
 
+/// What two spellings of one event name share: the switch matches them in any
+/// case, with or without the prefix of its C constant.
+#[doc(hidden)]
+pub fn event_name_key(name: &str) -> String {
+    let name = name.to_ascii_uppercase();
+    match name.strip_prefix("SWITCH_EVENT_") {
+        Some(stripped) => stripped.to_string(),
+        None => name,
+    }
+}
+
 /// Order event names and custom subclasses for the ESL `event` / `nixevent`
 /// grammar.
 ///

@@ -129,6 +129,12 @@ macro_rules! esl_event_types {
         }
 
         impl EslEventType {
+            /// Every variant, in declaration order, [`All`](Self::All) included.
+            pub const ALL: &[Self] = &[
+                $( Self::$variant, )+
+                $( Self::$extra_variant, )*
+            ];
+
             /// Returns the canonical wire name as a static string slice.
             pub const fn as_str(&self) -> &'static str {
                 match self {
