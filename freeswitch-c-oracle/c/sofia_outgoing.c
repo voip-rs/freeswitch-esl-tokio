@@ -51,7 +51,6 @@ static struct hostent *oracle_gethostbyname(const char *name)
 #define switch_inet_ntop(af, src, dst, size) ((void) (src), (const char *) NULL)
 #define switch_string_replace(string, search, replace) (abort(), (char *) NULL)
 #define switch_core_session_set_ice(session) ((void) 0)
-//@ define src/include/switch_utils.h switch_str_nil
 
 static const char *sofia_reg_find_reg_url(sofia_profile_t *profile, const char *user, const char *host, char *val, switch_size_t len)
 {

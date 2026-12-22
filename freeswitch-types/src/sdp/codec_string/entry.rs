@@ -702,6 +702,63 @@ mod tests {
         ));
     }
 
+    // As the string's first entry, such a name is a `^^` head to the switch's split.
+    #[test]
+    fn a_name_or_module_opening_with_a_caret_pair_is_refused() {
+        for text in ["^^1x", "^^", "^^:"] {
+            assert!(CodecStringEntry::new(text).is_err(), "name {text:?}");
+            let mut entry = CodecStringEntry::new("PCMU").unwrap();
+            assert!(
+                entry
+                    .set_name(text)
+                    .is_err(),
+                "set_name {text:?}"
+            );
+            assert!(
+                entry
+                    .set_module(text)
+                    .is_err(),
+                "module {text:?}"
+            );
+            assert_eq!(entry.to_string(), "PCMU");
+        }
+        assert!(CodecStringEntry::new("^x").is_ok());
+        assert!(CodecStringEntry::new("x^^").is_ok());
+    }
+
+    #[test]
+    fn a_nul_is_refused_in_a_name() {
+        assert!(CodecStringEntry::new("PC\0MU").is_err());
+    }
+
+    #[test]
+    fn a_nul_is_refused_in_a_module() {
+        let entry = CodecStringEntry::new("PCMU").unwrap();
+        assert!(entry
+            .with_module("mod\0x")
+            .is_err());
+    }
+
+    #[test]
+    fn a_nul_is_refused_in_an_fmtp() {
+        let entry = CodecStringEntry::new("PCMU").unwrap();
+        assert!(entry
+            .with_fmtp("mode=0\0,1")
+            .is_err());
+    }
+
+    // The switch looks an empty module name up like any other, finds none and drops the entry.
+    #[test]
+    fn an_empty_module_is_refused() {
+        assert!(CodecStringEntry::new("PCMU")
+            .unwrap()
+            .with_module("")
+            .is_err());
+        assert!(".PCMU"
+            .parse::<CodecStringEntry>()
+            .is_err());
+    }
+
     // Real FreeSWITCH codec names must still pass validation.
     #[test]
     fn real_codec_names_accepted() {

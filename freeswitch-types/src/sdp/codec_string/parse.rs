@@ -329,6 +329,61 @@ mod tests {
         assert_eq!(cs.entries()[0].rate(), Some(8000));
     }
 
+    // --- a `^^` head names the separator ---
+
+    #[test]
+    fn a_caret_head_names_the_separator() {
+        let cs: CodecString = "^^:AMR-WB~mode-set=0,2,4:PCMU@8000h@20i"
+            .parse()
+            .unwrap();
+        assert_eq!(cs.len(), 2);
+        assert_eq!(cs.entries()[0].name(), "AMR-WB");
+        assert_eq!(cs.entries()[0].fmtp(), Some("mode-set=0,2,4"));
+        assert_eq!(cs.entries()[1].to_string(), "PCMU@8000h@20i");
+
+        let cs: CodecString = "^^ PCMU PCMA"
+            .parse()
+            .unwrap();
+        assert_eq!(cs.to_string(), "PCMU,PCMA");
+    }
+
+    #[test]
+    fn a_caret_head_the_switch_does_not_read_is_refused() {
+        // A head needs two bytes after it, and only one byte can separate.
+        for input in ["^^", "^^:", "^^é", "^^éPCMU"] {
+            assert!(
+                input
+                    .parse::<CodecString>()
+                    .is_err(),
+                "{input:?}"
+            );
+        }
+    }
+
+    // --- a NUL ends the string for the switch, never silently here ---
+
+    #[test]
+    fn a_nul_in_a_codec_string_is_refused() {
+        for input in ["PCMU\0,PCMA", "PCMU,\0PCMA", "\0"] {
+            assert!(
+                input
+                    .parse::<CodecString>()
+                    .is_err(),
+                "{input:?} strict"
+            );
+            assert!(
+                CodecString::parse_lenient(input, &mut Vec::new()).is_err(),
+                "{input:?} lenient"
+            );
+            assert!(
+                input
+                    .parse::<CodecStringEntry>()
+                    .is_err(),
+                "{input:?} as one entry"
+            );
+        }
+    }
+
     // --- the split mirrors cleanup_separated_string ---
 
     #[test]

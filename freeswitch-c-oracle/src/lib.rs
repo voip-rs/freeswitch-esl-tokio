@@ -220,6 +220,17 @@ pub struct ExecArgument {
     pub api_calls: Vec<(Vec<u8>, Option<Vec<u8>>)>,
 }
 
+/// One codec-string entry as `switch_loadable_module_get_codecs_sorted` looks it up.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodecLookup {
+    /// The codec name the entry's interface is looked up under.
+    pub name: Vec<u8>,
+    /// The module name the lookup is held to.
+    pub modname: Option<Vec<u8>>,
+    /// The format parameters kept for the entry, empty for none.
+    pub fmtp: Vec<u8>,
+}
+
 /// What `protect_dest_uri` did to a destination number.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProtectedDestination {
@@ -1027,6 +1038,33 @@ impl Oracle {
             (text(name), number(cause))
         })
         .collect()
+    }
+
+    /// The interface lookups a channel's codec string ends in, duplicates and all a limit cuts
+    /// already dropped.
+    pub fn codec_lookups(self, codec_string: &[u8]) -> Vec<CodecLookup> {
+        let records = self.run(
+            self.abi
+                .codec_lookups,
+            codec_string,
+        );
+        let mut lookups: Vec<CodecLookup> = Vec::new();
+        let mut fmtps = 0;
+        for (tag, a, b) in records {
+            match tag {
+                CODEC => lookups.push(CodecLookup {
+                    name: text(a),
+                    modname: b,
+                    fmtp: Vec::new(),
+                }),
+                CODEC_FMTP => {
+                    lookups[fmtps].fmtp = text(a);
+                    fmtps += 1;
+                }
+                tag => panic!("the codec harness reported tag {tag}"),
+            }
+        }
+        lookups
     }
 
     /// `protect_dest_uri` in mod_sofia on a destination number.

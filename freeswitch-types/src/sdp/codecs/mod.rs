@@ -1103,6 +1103,28 @@ mod tests {
         assert!(result.is_err(), "strict mode must fail");
     }
 
+    #[test]
+    fn a_codec_name_the_switch_reads_as_a_separator_head_is_skipped() {
+        let sdp = format!(
+            "{}m=audio 5004 RTP/AVP 96 0\r\na=rtpmap:96 ^^1x/8000\r\n",
+            sdp_header()
+        );
+        let codecs = SdpCodecs::parse(&sdp).unwrap();
+        let mut warnings = Vec::new();
+        let cs = codecs
+            .audio_codec_string(&CodecStringOptions::default(), Some(&mut warnings))
+            .unwrap();
+        assert_eq!(cs.len(), 1);
+        assert_eq!(cs.entries()[0].name(), "PCMU");
+        assert!(matches!(
+            warnings[..],
+            [SdpWarning::CodecNameUnrepresentable { .. }]
+        ));
+        assert!(codecs
+            .audio_codec_string(&CodecStringOptions::default(), None)
+            .is_err());
+    }
+
     // --- fmtp_for ---
 
     #[test]

@@ -27,6 +27,7 @@ use extract::{Directive, Parsed};
 const UNITS: &[&str] = &[
     "c/prelude.h",
     "c/strings.c",
+    "c/codecs.c",
     "c/url.c",
     "c/originate.c",
     "c/expand.c",
@@ -100,6 +101,8 @@ const TAGS: &[&str] = &[
     "HOST",
     "SELECT",
     "ENDPOINT_PAIR",
+    "CODEC",
+    "CODEC_FMTP",
 ];
 
 #[derive(Deserialize)]
