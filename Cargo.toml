@@ -56,6 +56,7 @@ serde = { version = "1.0", features = ["derive"] }
 yaml_serde = "0.10"
 libc = "0.2"
 sip-header = "1"
+serde_ignored = "0.1"
 
 [[example]]
 name = "sdp_codec_string"
