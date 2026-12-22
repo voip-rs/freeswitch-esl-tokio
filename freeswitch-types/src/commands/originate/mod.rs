@@ -1,5 +1,32 @@
 //! Originate command builder with endpoint configuration, variable scoping,
 //! and automatic quoting for socket application arguments.
+//!
+//! An [`Originate`] loads from config, so what varies between deployments (gateway,
+//! SIP headers, timeout) stays out of code. The caller renders it at originate time
+//! for the switch's parser revision. In YAML an endpoint is named by its tag:
+//!
+#![cfg_attr(feature = "serde", doc = "```")]
+#![cfg_attr(not(feature = "serde"), doc = "```ignore")]
+//! use freeswitch_types::{BlockParse, Originate};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let config = r#"
+//! endpoint: !sofia
+//!   profile: internal
+//!   destination: 1000@example.com
+//!   variables:
+//!     sip_h_X-Incident-Id: "42"
+//! inline_applications:
+//! - name: park
+//! "#;
+//! let originate: Originate = yaml_serde::from_str(config)?;
+//! assert_eq!(
+//!     originate.render(BlockParse::PairSplitCleans),
+//!     "originate {sip_h_X-Incident-Id=42}sofia/internal/1000@example.com park inline"
+//! );
+//! # Ok(())
+//! # }
+//! ```
 
 use std::fmt::{self, Write as _};
 use std::time::Duration;

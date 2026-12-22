@@ -48,3 +48,4 @@ serde_json = "1.0"
 proptest = { version = "1.11", default-features = false, features = ["std"] }
 freeswitch-c-oracle = { path = "../freeswitch-c-oracle" }
 sip-header = "1"
+yaml_serde = "0.10"

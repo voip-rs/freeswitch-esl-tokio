@@ -231,36 +231,7 @@ its source text beside the typed view, so a caller can forward the list
 unchanged, and a failure takes the scope the switch gives it: the whole list
 where the originate aborts, one leg where only that leg fails.
 
-### Serde on command builders for config-driven deployments
-
-The serde derives on `Originate`, `Endpoint`, `Variables`, and
-`BridgeDialString` exist because production callers need **config-driven
-command construction**. A deployment's originate command — which gateway,
-which SIP headers, which timeout — varies between environments and should
-live in a YAML config file, not hardcoded in Rust.
-
-With serde on the command builders, a callback service's whole originate
-command, deployment-specific SIP headers included, is a YAML block with
-`${placeholder}` template substitution:
-
-```yaml
-originate:
-  command:
-    endpoint: !sofia
-      profile: internal
-      destination: "${contact}"
-      variables:
-        sip_h_X-Incident-Id: "${incident_id}"
-    inline_applications:
-    - name: park
-```
-
-This is the pattern: **the library provides typed builders with serde, the
-caller deserializes from config and renders with `cmd.render(block_parse)` at
-originate time, naming the switch's parser revision**.
-No FreeSWITCH-specific knowledge is needed in the config layer.
-
-#### An unread config key is reported, never refused
+### An unread config key is reported, never refused
 
 A key no type reads does not fail the load: refusing it would tie a config change to
 a binary upgrade, in both directions, and that gate is not the library's to set. Each
