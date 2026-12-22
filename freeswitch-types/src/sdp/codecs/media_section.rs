@@ -30,11 +30,6 @@ pub(super) struct MediaSection {
     pub(super) non_codec: Vec<NonCodecPayload>,
 }
 
-/// `m=image`, matched case-insensitively as FreeSWITCH's own comparison is.
-pub(super) fn is_image(media_type: &SdpMediaType) -> bool {
-    matches!(media_type, SdpMediaType::Other(s) if s.eq_ignore_ascii_case("image"))
-}
-
 /// Classify an encoding name the switch negotiates outside the codec string.
 ///
 /// Matched on the canonical name the same way FreeSWITCH matches it, by
@@ -126,10 +121,8 @@ pub(super) fn parse_media_section(
             resolve_ptime_bitrate(canonical, pt, fmtp, media_ptime, &mut section.warnings);
 
         let mut codec = SdpCodec::new(media_type.clone(), pt, canonical, clock_rate)
-            .with_direction(defaults.direction);
-        if has_rtpmap {
-            codec = codec.with_rtpmap();
-        }
+            .with_direction(defaults.direction)
+            .with_rtpmap(has_rtpmap);
         *codec.channels_mut() = channels;
         *codec.fmtp_mut() = fmtp_value;
         *codec.ptime_mut() = resolved.ptime;

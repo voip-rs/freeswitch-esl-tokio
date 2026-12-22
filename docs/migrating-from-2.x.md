@@ -175,6 +175,8 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | `ParseSdpDirectionError`, a `CodecStringError` over a name, module name or fmtp, and the warning for a skipped codec-string qualifier quoted the value in `Display` | they name the field and its length; the value is on the error or warning |
 | a port-0 section carried the names, fmtp and direction its `a=` lines gave | by default it names only the static payload types of its format list and is inactive, as the switch reads it; a reader of SDP from logs or traces that wants the codecs the peer put on a held stream calls `SdpCodecs::parse_with_options` with `SdpParseOptions::default().with_port_zero_attributes(true)`, which reads those lines as written and changes nothing outside port-0 sections |
 | `"AUDIO".parse::<SdpMediaType>()` gave `Other("AUDIO")` | `Audio`: the media type matches in any case, as the switch reads it; `Display` stays lowercase |
+| `m=image` parsed as `SdpMediaType::Other("image")` | `SdpMediaType::Image`, in any case; a match on `Other(s) if s == "image"` compiles and never fires |
+| `SdpCodec::media()`, `SdpCodec::with_rtpmap()` | `media_type()`, as on `SdpMediaSection`; `with_rtpmap(bool)` |
 | attribute names matched byte-exactly and the first direction attribute won | `rtpmap`, `fmtp`, `ptime` and the direction names match in any case, and the last direction attribute in a section wins |
 | static payload types 1, 2 and 19 were unmapped | named `1016`, `G721` and `CN` (comfort noise, beside the non-codec payloads) from sofia's well-known table |
 | an `m=` line repeating a payload type gave every repeat the type's `a=rtpmap` and `a=fmtp` | only the first entry takes them; a repeat keeps its static name or stays unmapped |

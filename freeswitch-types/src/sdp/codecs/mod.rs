@@ -34,7 +34,7 @@ mod switch_reads;
 mod testutil;
 
 use attrs::{direction_from_attrs, ptime_from_attrs};
-use media_section::{is_image, parse_media_section, SessionDefaults};
+use media_section::{parse_media_section, SessionDefaults};
 
 use crate::sdp::{
     codec::{NonCodecPayload, SdpCodec, SdpDirection, SdpMediaType},
@@ -128,8 +128,10 @@ impl SdpMediaSection {
 
     /// Whether this section feeds the codec string and the top-level views.
     pub fn is_negotiable(&self) -> bool {
-        let derives_entries = matches!(self.media_type, SdpMediaType::Audio | SdpMediaType::Video)
-            || is_image(&self.media_type);
+        let derives_entries = matches!(
+            self.media_type,
+            SdpMediaType::Audio | SdpMediaType::Video | SdpMediaType::Image
+        );
         self.port != 0 && derives_entries
     }
 }
@@ -262,7 +264,7 @@ impl SdpCodecs {
                 non_codec: Vec::new(),
             };
 
-            if is_image(&media_type) {
+            if media_type == SdpMediaType::Image {
                 // The proto and fmt are not inspected; the section is the T.38 stream.
                 section
                     .entries
@@ -340,7 +342,7 @@ impl SdpCodecs {
     fn rtp_of(&self, media: SdpMediaType) -> impl Iterator<Item = &SdpCodec> {
         self.entries()
             .filter_map(move |e| match e {
-                SdpCodecEntry::Rtp(c) if c.media() == &media => Some(c),
+                SdpCodecEntry::Rtp(c) if c.media_type() == &media => Some(c),
                 _ => None,
             })
     }
@@ -410,7 +412,7 @@ impl SdpCodecs {
                 // Infallible for this literal; propagated so a future rename of it
                 // surfaces instead of dropping the entry.
                 SdpCodecEntry::T38 => out.push(CodecStringEntry::new("t38")?)?,
-                SdpCodecEntry::Rtp(codec) if codec.media() == &SdpMediaType::Audio => {
+                SdpCodecEntry::Rtp(codec) if codec.media_type() == &SdpMediaType::Audio => {
                     if let Some(entry) =
                         codec_to_entry_lenient(codec, options, warnings.as_deref_mut())?
                     {

@@ -19,14 +19,16 @@ pub enum SdpMediaType {
     Audio,
     /// `m=video`
     Video,
-    /// `m=application` — used for BFCP, MSRP, datachannel, etc.
+    /// `m=application` — used for BFCP, datachannel, etc.
     Application,
-    /// `m=text` — used for MSRP text streams.
+    /// `m=text` — used for real-time text.
     Text,
     /// `m=message` — used for MSRP message streams.
     Message,
-    /// Any other `m=` media type not recognized above.
+    /// Any `m=` media type no other variant names.
     Other(String),
+    /// `m=image` — a T.38 fax stream to FreeSWITCH, whatever its proto and formats.
+    Image,
 }
 
 impl fmt::Display for SdpMediaType {
@@ -38,6 +40,7 @@ impl fmt::Display for SdpMediaType {
             Self::Text => f.write_str("text"),
             Self::Message => f.write_str("message"),
             Self::Other(s) => f.write_str(s),
+            Self::Image => f.write_str("image"),
         }
     }
 }
@@ -54,6 +57,7 @@ impl FromStr for SdpMediaType {
             Self::Application,
             Self::Text,
             Self::Message,
+            Self::Image,
         ];
         Ok(known
             .into_iter()
@@ -130,7 +134,7 @@ impl FromStr for SdpDirection {
 /// offer said. Build one with [`new`](Self::new) plus the `with_*` methods.
 #[derive(Debug, Clone)]
 pub struct SdpCodec {
-    media: SdpMediaType,
+    media_type: SdpMediaType,
     /// Session-local payload type from the `m=` format list.
     /// Never emitted into a codec string — it is only meaningful within
     /// this session and must not be carried across calls.
@@ -155,13 +159,13 @@ impl SdpCodec {
     /// and clock rate came off an `a=rtpmap` line rather than the switch's
     /// static table.
     pub fn new(
-        media: SdpMediaType,
+        media_type: SdpMediaType,
         payload_type: u8,
         name: impl Into<String>,
         clock_rate: u32,
     ) -> Self {
         Self {
-            media,
+            media_type,
             payload_type,
             name: name.into(),
             clock_rate,
@@ -211,15 +215,15 @@ impl SdpCodec {
         self
     }
 
-    /// Record that the encoding name and clock rate came from an `a=rtpmap` line.
-    pub fn with_rtpmap(mut self) -> Self {
-        self.has_rtpmap = true;
+    /// Record whether the encoding name and clock rate came from an `a=rtpmap` line.
+    pub fn with_rtpmap(mut self, has_rtpmap: bool) -> Self {
+        self.has_rtpmap = has_rtpmap;
         self
     }
 
-    /// The SDP media type this codec belongs to.
-    pub fn media(&self) -> &SdpMediaType {
-        &self.media
+    /// The media type of the section this codec came from.
+    pub fn media_type(&self) -> &SdpMediaType {
+        &self.media_type
     }
 
     /// The session-local RTP payload type.
@@ -415,10 +419,8 @@ mod tests {
         assert_eq!(SdpMediaType::Application.to_string(), "application");
         assert_eq!(SdpMediaType::Text.to_string(), "text");
         assert_eq!(SdpMediaType::Message.to_string(), "message");
-        assert_eq!(
-            SdpMediaType::Other("image".to_string()).to_string(),
-            "image"
-        );
+        assert_eq!(SdpMediaType::Image.to_string(), "image");
+        assert_eq!(SdpMediaType::Other("Data".to_string()).to_string(), "Data");
     }
 
     #[test]
@@ -453,16 +455,24 @@ mod tests {
                 .unwrap(),
             SdpMediaType::Message
         );
+        for spelling in ["image", "IMAGE", "Image"] {
+            assert_eq!(
+                spelling
+                    .parse::<SdpMediaType>()
+                    .unwrap(),
+                SdpMediaType::Image
+            );
+        }
     }
 
     #[test]
     fn sdp_media_type_from_str_unknown_becomes_other() {
         // Unknown types become Other instead of erroring — FreeSWITCH ignores
         // media sections it does not recognize.
-        let t = "image"
+        let t = "Data"
             .parse::<SdpMediaType>()
             .unwrap();
-        assert_eq!(t, SdpMediaType::Other("image".to_string()));
+        assert_eq!(t, SdpMediaType::Other("Data".to_string()));
     }
 
     #[test]
@@ -580,7 +590,7 @@ mod tests {
     #[test]
     fn sdp_codec_accessors() {
         let c = make_audio_codec();
-        assert_eq!(c.media(), &SdpMediaType::Audio);
+        assert_eq!(c.media_type(), &SdpMediaType::Audio);
         assert_eq!(c.payload_type(), 0);
         assert_eq!(c.name(), "PCMU");
         assert_eq!(c.clock_rate(), 8000);
@@ -599,18 +609,21 @@ mod tests {
             .with_channels(2)
             .with_fmtp("minptime=10;useinbandfec=1")
             .with_ptime(20)
-            .with_rtpmap();
+            .with_rtpmap(true);
         assert_eq!(c.name(), "opus");
         assert_eq!(c.clock_rate(), 48000);
         assert_eq!(c.channels(), Some(2));
         assert_eq!(c.fmtp(), Some("minptime=10;useinbandfec=1"));
         assert!(c.has_rtpmap());
+        assert!(!c
+            .with_rtpmap(false)
+            .has_rtpmap());
     }
 
     #[test]
     fn sdp_codec_video_no_channels() {
-        let c = SdpCodec::new(SdpMediaType::Video, 99, "H264", 90000).with_rtpmap();
-        assert_eq!(c.media(), &SdpMediaType::Video);
+        let c = SdpCodec::new(SdpMediaType::Video, 99, "H264", 90000);
+        assert_eq!(c.media_type(), &SdpMediaType::Video);
         assert!(c
             .channels()
             .is_none());

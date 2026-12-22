@@ -198,7 +198,7 @@ mod tests {
     fn make_video_codec(name: &str) -> SdpCodec {
         SdpCodec::new(SdpMediaType::Video, 99, name, 90000)
             .with_fmtp("profile-level-id=42e01f")
-            .with_rtpmap()
+            .with_rtpmap(true)
     }
 
     // --- defaults ---

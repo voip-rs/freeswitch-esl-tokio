@@ -15,7 +15,7 @@ use proptest::test_runner::{TestCaseError, TestCaseResult};
 
 use super::{SdpCodecEntry, SdpCodecs, SdpMediaSection};
 use crate::sdp::static_payload::canonical_iananame;
-use crate::sdp::{SdpDirection, SdpWarning, SwitchRejection};
+use crate::sdp::{SdpDirection, SdpMediaType, SdpWarning, SwitchRejection};
 
 const PAYLOAD_TYPES: &[&str] = &[
     "0", "3", "8", "9", "13", "18", "34", "96", "97", "101", "127",
@@ -274,7 +274,7 @@ fn compare_section(c: &SdpMedia, ours: &SdpMediaSection) -> TestCaseResult {
         .media_type()
         .to_string();
     let c_type = String::from_utf8_lossy(&c.type_name);
-    let sofia_only = ["image", "data", "control", "red"].contains(&c_type.as_ref());
+    let sofia_only = ["data", "control", "red"].contains(&c_type.as_ref());
     prop_assert!(
         if sofia_only {
             ours_type.eq_ignore_ascii_case(&c_type)
@@ -318,7 +318,7 @@ fn compare_section(c: &SdpMedia, ours: &SdpMediaSection) -> TestCaseResult {
     }
     prop_assert_eq!(ours.direction(), direction_of(c.mode), "direction");
     // m=image is T.38 whatever its proto, as the switch reads it.
-    if super::is_image(ours.media_type()) {
+    if ours.media_type() == &SdpMediaType::Image {
         return Ok(());
     }
     // Each list keeps format-list order, so sofia's entries for one payload type, taken by the
