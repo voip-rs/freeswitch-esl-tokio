@@ -85,7 +85,7 @@ pub enum FmtpFault {
     /// Contains `.` on an entry with no module name, which the module split takes first.
     ///
     /// The one fault the entry can be changed to avoid: the same fmtp is accepted once
-    /// [`CodecStringEntry::with_module`](super::CodecStringEntry::with_module) has named the
+    /// [`CodecStringEntry::with_modname`](super::CodecStringEntry::with_modname) has named the
     /// codec's module.
     DotWithoutModname,
 }
@@ -224,6 +224,14 @@ pub enum CodecStringError {
     /// The switch looks an empty module name up like any other, finds none and drops
     /// the entry with no log.
     EmptyModname,
+    /// An entry was inserted past the end of the codec string.
+    #[non_exhaustive]
+    IndexOutOfBounds {
+        /// The index asked for.
+        index: usize,
+        /// How many entries the string holds, the highest index that inserts.
+        len: usize,
+    },
 }
 
 impl CodecStringError {
@@ -348,6 +356,10 @@ impl fmt::Display for CodecStringError {
                 value.len()
             ),
             Self::EmptyModname => f.write_str("the module name is empty"),
+            Self::IndexOutOfBounds { index, len } => write!(
+                f,
+                "cannot insert at index {index} of a codec string of {len} entries"
+            ),
         }
     }
 }

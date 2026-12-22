@@ -111,7 +111,7 @@ pub(super) fn parse_entry(
     // the same invariants (newline rejection, fmtp delimiter checks).
     let mut entry = CodecStringEntry::new(name)?;
     if let Some(m) = modname {
-        entry = entry.with_module(m)?;
+        entry = entry.with_modname(m)?;
     }
     if let Some(f) = fmtp_raw {
         entry = entry.with_fmtp(f)?;

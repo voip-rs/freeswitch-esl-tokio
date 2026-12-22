@@ -158,7 +158,7 @@ fn codec_string_fmtp_reaches_the_switch() {
                 .iter()
                 .filter_map(|fmtp| {
                     CodecStringEntry::new("PCMU")
-                        .and_then(|entry| entry.with_module("mod_x"))
+                        .and_then(|entry| entry.with_modname("mod_x"))
                         .and_then(|entry| entry.with_fmtp(fmtp.as_str()))
                         .ok()
                 })

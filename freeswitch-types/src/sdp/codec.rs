@@ -132,7 +132,7 @@ impl FromStr for SdpDirection {
 ///
 /// Fields are private and read-only from outside the crate: a codec is what the
 /// offer said. Build one with [`new`](Self::new) plus the `with_*` methods.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SdpCodec {
     media_type: SdpMediaType,
     /// Session-local payload type from the `m=` format list.

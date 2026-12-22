@@ -33,7 +33,7 @@ use parse::parse_codec_string_inner;
 /// Parses the grammar from `docs/codec-string-format.md` and emits it back via
 /// [`Display`](fmt::Display). Both directions are infallible given a valid list;
 /// validation happens at entry construction time.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct CodecString(Vec<CodecStringEntry>);
 
 impl CodecString {
@@ -127,19 +127,18 @@ impl CodecString {
 
     /// Insert an entry at position `index`, shifting later entries right.
     ///
-    /// Non-panicking: returns `Err(entry)` when `index > len` instead of panicking
-    /// like [`Vec::insert`].
+    /// Returns [`CodecStringError::IndexOutOfBounds`] when `index` is past the end, where
+    /// [`Vec::insert`] panics. The entry count is not checked, unlike [`push`](Self::push).
     pub fn insert(
         &mut self,
         index: usize,
         entry: CodecStringEntry,
-    ) -> Result<(), CodecStringEntry> {
-        if index
-            > self
-                .0
-                .len()
-        {
-            return Err(entry);
+    ) -> Result<(), CodecStringError> {
+        let len = self
+            .0
+            .len();
+        if index > len {
+            return Err(CodecStringError::IndexOutOfBounds { index, len });
         }
         self.0
             .insert(index, entry);
@@ -457,19 +456,19 @@ mod tests {
     }
 
     #[test]
-    fn insert_out_of_bounds_returns_entry() {
+    fn insert_out_of_bounds_is_refused() {
         let mut cs: CodecString = "PCMU"
             .parse()
             .unwrap();
         let g722 = CodecStringEntry::new("G722").unwrap();
-        let result = cs.insert(5, g722);
-        assert!(result.is_err());
         assert_eq!(
-            result
-                .unwrap_err()
-                .name(),
-            "G722"
+            cs.insert(2, g722.clone()),
+            Err(CodecStringError::IndexOutOfBounds { index: 2, len: 1 })
         );
+        assert_eq!(cs.to_string(), "PCMU");
+        cs.insert(1, g722)
+            .unwrap();
+        assert_eq!(cs.to_string(), "PCMU,G722");
     }
 
     #[test]

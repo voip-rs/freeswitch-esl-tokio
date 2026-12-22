@@ -177,6 +177,9 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | `"AUDIO".parse::<SdpMediaType>()` gave `Other("AUDIO")` | `Audio`: the media type matches in any case, as the switch reads it; `Display` stays lowercase |
 | `m=image` parsed as `SdpMediaType::Other("image")` | `SdpMediaType::Image`, in any case; a match on `Other(s) if s == "image"` compiles and never fires |
 | `SdpCodec::media()`, `SdpCodec::with_rtpmap()` | `media_type()`, as on `SdpMediaSection`; `with_rtpmap(bool)` |
+| `CodecStringEntry::with_module()`, `set_module()`, `clear_module()` | `with_modname()`, `set_modname()`, `clear_modname()`, as the `modname()` getter and `CodecImplementation` spell it |
+| `CodecString::insert` returned the entry as its error | returns `CodecStringError::IndexOutOfBounds { index, len }`; the entry is dropped, so clone one you want back |
+| the entries `CodecString::retain_available` removed could be ignored | the return value is `#[must_use]` |
 | attribute names matched byte-exactly and the first direction attribute won | `rtpmap`, `fmtp`, `ptime` and the direction names match in any case, and the last direction attribute in a section wins |
 | static payload types 1, 2 and 19 were unmapped | named `1016`, `G721` and `CN` (comfort noise, beside the non-codec payloads) from sofia's well-known table |
 | an `m=` line repeating a payload type gave every repeat the type's `a=rtpmap` and `a=fmtp` | only the first entry takes them; a repeat keeps its static name or stays unmapped |

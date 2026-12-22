@@ -62,7 +62,7 @@ fn validate_name(name: String) -> Result<String, CodecStringError> {
 /// All fields are private. Use [`CodecStringEntry::new`] plus the `with_*` builder
 /// methods to construct, and the read accessors plus [`Display`](fmt::Display) to
 /// inspect and emit.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CodecStringEntry {
     modname: Option<String>,
     name: String,
@@ -97,8 +97,8 @@ impl CodecStringEntry {
     ///
     /// Returns [`CodecStringError::EmptyModname`] if the value is empty, and otherwise
     /// refuses what [`new`](Self::new) refuses in a codec name.
-    pub fn with_module(mut self, modname: impl Into<String>) -> Result<Self, CodecStringError> {
-        self.set_module(modname)?;
+    pub fn with_modname(mut self, modname: impl Into<String>) -> Result<Self, CodecStringError> {
+        self.set_modname(modname)?;
         Ok(self)
     }
 
@@ -110,7 +110,7 @@ impl CodecStringEntry {
     ///   `@` split precedes the `~` split in FreeSWITCH's parser).
     /// - [`CodecStringError::DotInFmtpWithoutModule`] — a `.` in fmtp without a
     ///   module prefix becomes the module-name boundary; the codec is silently
-    ///   dropped. Set the module prefix first with [`with_module`](Self::with_module).
+    ///   dropped. Set the module prefix first with [`with_modname`](Self::with_modname).
     /// - [`CodecStringError::WireInjection`] — `\n` and `\r` can inject ESL commands, and a
     ///   NUL ends the string for the switch.
     pub fn with_fmtp(mut self, fmtp: impl Into<String>) -> Result<Self, CodecStringError> {
@@ -220,8 +220,8 @@ impl CodecStringEntry {
 
     /// Set or replace the module prefix.
     ///
-    /// Returns the same errors as [`with_module`](Self::with_module).
-    pub fn set_module(&mut self, modname: impl Into<String>) -> Result<(), CodecStringError> {
+    /// Returns the same errors as [`with_modname`](Self::with_modname).
+    pub fn set_modname(&mut self, modname: impl Into<String>) -> Result<(), CodecStringError> {
         let modname = modname.into();
         if let Some(fault) = name_fault(&modname) {
             return Err(CodecStringError::refused_modname(fault, modname));
@@ -256,7 +256,7 @@ impl CodecStringEntry {
     /// contains a `.` — removing the prefix would make the entry re-parse with the
     /// dot as the module boundary, silently dropping the codec. The entry is left
     /// unchanged on error.
-    pub fn clear_module(&mut self) -> Result<(), CodecStringError> {
+    pub fn clear_modname(&mut self) -> Result<(), CodecStringError> {
         if let Some(fmtp) = &self.fmtp {
             if let Some(fault) = fmtp_fault(fmtp, false) {
                 return Err(CodecStringError::refused_fmtp(fault, fmtp.clone()));
@@ -409,10 +409,10 @@ mod tests {
     // --- dotted fmtp with module prefix ---
 
     #[test]
-    fn dotted_fmtp_with_module_roundtrips() {
+    fn dotted_fmtp_with_modname_roundtrips() {
         let entry = CodecStringEntry::new("EVS")
             .unwrap()
-            .with_module("mod_evs")
+            .with_modname("mod_evs")
             .unwrap()
             .with_fmtp("br=13.2-24.4")
             .unwrap()
@@ -457,7 +457,7 @@ mod tests {
     fn fmtp_with_dot_and_module_is_accepted() {
         let result = CodecStringEntry::new("EVS")
             .unwrap()
-            .with_module("mod_evs")
+            .with_modname("mod_evs")
             .unwrap()
             .with_fmtp("br=13.2-24.4");
         assert!(result.is_ok());
@@ -537,7 +537,7 @@ mod tests {
     fn display_escapes_comma_in_fmtp() {
         let entry = CodecStringEntry::new("AMR-WB")
             .unwrap()
-            .with_module("mod_amrwb")
+            .with_modname("mod_amrwb")
             .unwrap()
             .with_fmtp("mode-set=0,1,2")
             .unwrap();
@@ -552,7 +552,7 @@ mod tests {
     fn display_escapes_backslash_in_fmtp() {
         let entry = CodecStringEntry::new("PCMU")
             .unwrap()
-            .with_module("mod_pcmu")
+            .with_modname("mod_pcmu")
             .unwrap()
             .with_fmtp("x=a\\b")
             .unwrap();
@@ -567,7 +567,7 @@ mod tests {
     fn display_escapes_quote_in_fmtp() {
         let entry = CodecStringEntry::new("PCMU")
             .unwrap()
-            .with_module("mod_pcmu")
+            .with_modname("mod_pcmu")
             .unwrap()
             .with_fmtp("x=a'b")
             .unwrap();
@@ -584,7 +584,7 @@ mod tests {
     fn escaped_comma_in_fmtp_roundtrips() {
         let entry = CodecStringEntry::new("AMR-WB")
             .unwrap()
-            .with_module("mod_amrwb")
+            .with_modname("mod_amrwb")
             .unwrap()
             .with_fmtp("mode-set=0,1,2")
             .unwrap()
@@ -681,7 +681,7 @@ mod tests {
     fn modname_with_comma_is_rejected() {
         let result = CodecStringEntry::new("PCMU")
             .unwrap()
-            .with_module("bad,mod");
+            .with_modname("bad,mod");
         assert!(matches!(
             result.unwrap_err(),
             CodecStringError::InvalidCharInName { .. }
@@ -699,10 +699,10 @@ mod tests {
     }
 
     #[test]
-    fn set_module_with_delimiter_is_rejected() {
+    fn set_modname_with_delimiter_is_rejected() {
         let mut e = CodecStringEntry::new("PCMU").unwrap();
         assert!(matches!(
-            e.set_module("bad@mod")
+            e.set_modname("bad@mod")
                 .unwrap_err(),
             CodecStringError::InvalidCharInName { .. }
         ));
@@ -722,7 +722,7 @@ mod tests {
             );
             assert!(
                 entry
-                    .set_module(text)
+                    .set_modname(text)
                     .is_err(),
                 "module {text:?}"
             );
@@ -741,7 +741,7 @@ mod tests {
     fn a_nul_is_refused_in_a_module() {
         let entry = CodecStringEntry::new("PCMU").unwrap();
         assert!(entry
-            .with_module("mod\0x")
+            .with_modname("mod\0x")
             .is_err());
     }
 
@@ -758,7 +758,7 @@ mod tests {
     fn an_empty_module_is_refused() {
         assert!(CodecStringEntry::new("PCMU")
             .unwrap()
-            .with_module("")
+            .with_modname("")
             .is_err());
         assert!(".PCMU"
             .parse::<CodecStringEntry>()
@@ -792,7 +792,7 @@ mod tests {
     fn name_fmtp_no_qualifiers_roundtrip() {
         let entry = CodecStringEntry::new("AMR-WB")
             .unwrap()
-            .with_module("mod_amrwb")
+            .with_modname("mod_amrwb")
             .unwrap()
             .with_fmtp("octet-align=1")
             .unwrap();
@@ -810,7 +810,7 @@ mod tests {
     fn name_fmtp_with_qualifiers_roundtrip() {
         let entry = CodecStringEntry::new("AMR-WB")
             .unwrap()
-            .with_module("mod_amrwb")
+            .with_modname("mod_amrwb")
             .unwrap()
             .with_fmtp("octet-align=1")
             .unwrap()
@@ -852,7 +852,7 @@ mod tests {
     fn set_fmtp_with_at_is_rejected() {
         let mut entry = CodecStringEntry::new("PCMU")
             .unwrap()
-            .with_module("mod_pcmu")
+            .with_modname("mod_pcmu")
             .unwrap();
         assert!(matches!(
             entry
@@ -866,7 +866,7 @@ mod tests {
     fn set_fmtp_with_newline_is_rejected() {
         let mut entry = CodecStringEntry::new("PCMU")
             .unwrap()
-            .with_module("mod_pcmu")
+            .with_modname("mod_pcmu")
             .unwrap();
         assert!(matches!(
             entry
@@ -885,32 +885,32 @@ mod tests {
     }
 
     #[test]
-    fn clear_module_with_dotted_fmtp_is_rejected() {
+    fn clear_modname_with_dotted_fmtp_is_rejected() {
         let mut entry = CodecStringEntry::new("EVS")
             .unwrap()
-            .with_module("mod_evs")
+            .with_modname("mod_evs")
             .unwrap()
             .with_fmtp("br=13.2-24.4")
             .unwrap();
-        let result = entry.clear_module();
+        let result = entry.clear_modname();
         assert!(result.is_err());
         assert_eq!(
             entry.modname(),
             Some("mod_evs"),
-            "entry must be left unchanged after failed clear_module"
+            "entry must be left unchanged after failed clear_modname"
         );
     }
 
     #[test]
-    fn clear_module_with_dotless_fmtp_is_ok() {
+    fn clear_modname_with_dotless_fmtp_is_ok() {
         let mut entry = CodecStringEntry::new("AMR-WB")
             .unwrap()
-            .with_module("mod_amrwb")
+            .with_modname("mod_amrwb")
             .unwrap()
             .with_fmtp("octet-align=1")
             .unwrap();
         assert!(entry
-            .clear_module()
+            .clear_modname()
             .is_ok());
         assert!(entry
             .modname()
@@ -969,7 +969,7 @@ mod tests {
     fn entry_from_str_escaped_comma_fmtp_roundtrip() {
         let entry = CodecStringEntry::new("AMR-WB")
             .unwrap()
-            .with_module("mod_amrwb")
+            .with_modname("mod_amrwb")
             .unwrap()
             .with_fmtp("mode-set=0,1,2")
             .unwrap()

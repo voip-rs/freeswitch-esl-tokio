@@ -57,7 +57,7 @@ fn built(lookup: &CodecLookup) -> Result<CodecStringEntry, CodecStringError> {
     let owned = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let mut entry = CodecStringEntry::new(owned(&lookup.name))?;
     if let Some(modname) = &lookup.modname {
-        entry = entry.with_module(owned(modname))?;
+        entry = entry.with_modname(owned(modname))?;
     }
     if !lookup
         .fmtp

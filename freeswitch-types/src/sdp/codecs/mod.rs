@@ -48,7 +48,7 @@ use crate::sdp::{
 ///
 /// Payloads negotiated outside the codec string are excluded from entries and
 /// retained whole by [`SdpMediaSection::non_codec_payloads`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SdpCodecEntry {
     /// An RTP codec negotiated via `a=rtpmap` or the switch's static payload table.
@@ -68,7 +68,7 @@ pub enum SdpCodecEntry {
 /// reader needs when a call has no audio. [`is_negotiable`](Self::is_negotiable)
 /// separates the two.
 // qual:allow(srp, god_struct) reason: "public data carrier; accessors read disjoint fields"
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SdpMediaSection {
     media_type: SdpMediaType,
     port: u16,
@@ -139,7 +139,7 @@ impl SdpMediaSection {
 /// What [`SdpCodecs::parse_with_options`] reads beyond what the switch reads.
 ///
 /// The default is the switch's view.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SdpParseOptions {
     port_zero_attributes: bool,
 }
@@ -175,7 +175,7 @@ impl SdpParseOptions {
 /// `switch_core_media_set_r_sdp_codec_string`; [`sections`](Self::sections) is the
 /// wider view, every `m=` line the offer carried. See `docs/codec-string-format.md`
 /// for the mapping rules.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SdpCodecs {
     sections: Vec<SdpMediaSection>,
     warnings: Vec<SdpWarning>,

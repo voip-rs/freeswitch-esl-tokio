@@ -215,6 +215,7 @@ impl CodecString {
     /// entry in FreeSWITCH. A name-only implementation list (all qualifiers `None`) models
     /// only the first failure; [`CodecString::qualified`] identifies the entries still
     /// exposed to the second, qualifier-matching failure.
+    #[must_use = "the removed entries are the only report of what the switch cannot load"]
     pub fn retain_available<'a, I>(&mut self, implementations: I) -> Vec<CodecStringEntry>
     where
         I: IntoIterator<Item = &'a CodecImplementation>,
@@ -302,7 +303,7 @@ mod tests {
         cs.push(
             CodecStringEntry::new("EVS")
                 .unwrap()
-                .with_module("mod_evs")
+                .with_modname("mod_evs")
                 .unwrap(),
         )
         .unwrap();
@@ -318,7 +319,7 @@ mod tests {
         cs.push(
             CodecStringEntry::new("EVS")
                 .unwrap()
-                .with_module("mod_evs")
+                .with_modname("mod_evs")
                 .unwrap(),
         )
         .unwrap();
