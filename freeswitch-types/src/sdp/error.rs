@@ -691,11 +691,43 @@ mod tests {
                 "8 bytes",
                 "bad,name",
             ),
+            (
+                SdpWarning::codec_string_qualifier("sekret", "no recognised qualifier letter"),
+                "6 bytes",
+                "sekret",
+            ),
         ];
         for (warning, expected, forbidden) in cases {
             let msg = warning.to_string();
             assert!(msg.contains(expected), "{msg}");
             assert!(!msg.contains(forbidden), "warning quoted its input: {msg}");
+        }
+    }
+
+    /// What the SDP builders refuse is the peer's text, reached here through every fault a codec
+    /// name or an fmtp can carry.
+    #[test]
+    fn an_error_over_an_offered_codec_names_the_field_and_length_not_the_value() {
+        use crate::sdp::{CodecStringOptions, SdpCodec};
+
+        let options = CodecStringOptions::audio().with_fmtp(true);
+        let refusal = |name: &str, fmtp: &str| {
+            let codec = SdpCodec::new(SdpMediaType::Audio, 96, name, 8000).with_fmtp(fmtp);
+            options
+                .sdp_codec_to_entry(&codec)
+                .unwrap_err()
+                .to_string()
+        };
+        for name in ["sekret,x", "sekret\0x", "sekret x", "^^sekret"] {
+            let shown = refusal(name, "");
+            assert!(!shown.contains("sekret"), "{name:?}: {shown}");
+            assert!(shown.contains("8 bytes"), "{name:?}: {shown}");
+            assert!(shown.contains("name"), "{name:?}: {shown}");
+        }
+        for fmtp in ["sekret=a@b", "sekret=1.2", "sekret=\nab"] {
+            let shown = refusal("x", fmtp);
+            assert!(!shown.contains("sekret"), "{fmtp:?}: {shown}");
+            assert!(shown.contains("10 bytes"), "{fmtp:?}: {shown}");
         }
     }
 

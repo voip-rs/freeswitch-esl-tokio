@@ -518,9 +518,10 @@ mod tests {
         let err = "halfduplex"
             .parse::<SdpDirection>()
             .unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("halfduplex"));
+        let shown = err.to_string();
+        assert!(!shown.contains("halfduplex"), "{shown}");
+        assert!(shown.contains("10 bytes"), "{shown}");
+        assert_eq!(err.0, "halfduplex");
     }
 
     #[test]
