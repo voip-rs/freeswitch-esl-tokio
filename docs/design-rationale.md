@@ -246,12 +246,11 @@ command, deployment-specific SIP headers included, is a YAML block with
 ```yaml
 originate:
   command:
-    endpoint:
-      sofia:
-        profile: internal
-        destination: "${contact}"
-        variables:
-          sip_h_X-Incident-Id: "${incident_id}"
+    endpoint: !sofia
+      profile: internal
+      destination: "${contact}"
+      variables:
+        sip_h_X-Incident-Id: "${incident_id}"
     inline_applications:
     - name: park
 ```
@@ -267,7 +266,9 @@ A key no type reads does not fail the load: refusing it would tie a config chang
 a binary upgrade, in both directions, and that gate is not the library's to set. Each
 config type hands the key to the deserializer as ignored instead, so an application
 that cares reports it through `serde_ignored`, which also covers the config structs it
-wraps around ours. A value that cannot reach the wire is still refused at load.
+wraps around ours. A variable block is the one place this can miss, since a stray key
+in it may read as a variable. A value that cannot reach the wire is still refused at
+load.
 
 ## freeswitch-types as a separate, async-free crate
 
@@ -295,7 +296,8 @@ command as a C string, so a NUL ends it early and the rest is dropped without
 an error. A user string carrying either runs a command the caller never wrote —
 `api("status\n\nevent plain ALL")` subscribes to every event — or a truncated
 one. `to_wire_format()` refuses CR, LF and NUL in every user-supplied field,
-command-builder headers and bodies included. The check sits at the wire
+command-builder headers included. An event body is framed by its length, so a line
+break is legal there and only a NUL is refused. The check sits at the wire
 boundary rather than at construction because builders render infallibly,
 and the wire is the only place these bytes are dangerous.
 
@@ -334,7 +336,7 @@ read subscriber data off it. Three protections keep both out of logs:
    them. Interpolated, they reach every line a consumer logs from `{e}`, around
    the redaction it applies to that same value on its own path. This binds
    warnings as much as errors, and errors a macro generates as much as ones
-   written by hand. One exception: a codec string the caller wrote.
+   written by hand. One exception: the parse error of a codec string the caller wrote.
 
 These exist because production ESL daemons run with debug logging enabled
 during incident investigation. A sysadmin grepping logs should not find an ESL
@@ -423,7 +425,7 @@ state. The state can be rebuilt from `show channels as json`, but events
 during the reconnection gap are lost — missed hangups, missed creates, stale
 channels in the tracking map.
 
-The re-exec mechanism (`teardown_for_reexec()` + `adopt_stream()`) preserves
+The re-exec mechanism (`teardown_for_reexec()` + `adopt_stream_with_options()`) preserves
 the TCP socket file descriptor across `exec()`, so the new binary image
 inherits the already-authenticated, already-subscribed ESL connection. No
 events are lost because the kernel TCP receive buffer holds data during the
@@ -470,14 +472,13 @@ non-recoverable, exited, and dragged a supervised sibling down with it — over 
 stray byte. So such values now decode lossily (U+FFFD) by default while the
 connection lives, and the affected keys plus their unparsed on-wire value ride
 back as *data* — `EslEvent::lossy_values()` for events, `EslResponse::lossy_values()`
-for command/connect replies — not a library log line or a collapsed `None`: the
+for the outbound `connect` reply — not a library log line or a collapsed `None`: the
 signal is inspectable, and the caller owns the warning and the PII call on the
 value. `strict_header_utf8` restores the old hard-fail; framing faults (missing
-`Content-Type`, no colon, oversize) stay fatal. Both paths need this: the
-outbound `connect` response is itself a serialized event
-(`switch_event_serialize(..., SWITCH_TRUE)`), so its channel-data values are
-percent-encoded and can carry the same non-UTF-8 bytes as an inbound event body —
-decoding is required on both, and so is the lossy carve-out.
+`Content-Type`, no colon, oversize) stay fatal. The `connect` reply needs this because
+it is itself a serialized event. Every other reply and envelope is written unencoded,
+so its values are kept as sent: decoding one would alter a value that holds an escape
+of its own.
 
 The same argument covers the message *body*: Content-Length frames it in bytes,
 so non-UTF-8 there is no desync either — and unlike header values it is the
