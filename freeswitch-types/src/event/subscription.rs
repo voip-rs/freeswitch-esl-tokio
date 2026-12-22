@@ -238,7 +238,7 @@ fn validate_filter_value(header: &str, value: &str) -> Result<(), EventSubscript
 const CUSTOM_TOKEN: &str = "CUSTOM";
 
 fn is_custom_token(name: &str) -> bool {
-    name.eq_ignore_ascii_case(CUSTOM_TOKEN)
+    event_name_key(name) == CUSTOM_TOKEN
 }
 
 /// What two spellings of one event name share: the switch matches them in any
@@ -317,10 +317,7 @@ pub fn swallowed_event_types(events: &str) -> Vec<&str> {
         .split_whitespace()
         .skip_while(|t| !is_custom_token(t))
         .skip(1)
-        .filter(|t| {
-            t.parse::<EslEventType>()
-                .is_ok()
-        })
+        .filter(|t| EslEventType::parse_event_type(&event_name_key(t)).is_some())
         .collect()
 }
 

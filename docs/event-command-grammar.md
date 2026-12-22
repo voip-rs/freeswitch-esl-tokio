@@ -30,8 +30,9 @@ Both return `+OK`. Nothing in the reply, the connection state, or the switch log
 distinguishes them. Diagnosing the second form from the outside takes a second,
 independently subscribed client receiving what the first one does not.
 
-Event names are matched with `strcasecmp`, so `custom`, `Custom` and `CUSTOM`
-are the same token.
+Event names are matched with `strcasecmp`, with or without the `SWITCH_EVENT_`
+prefix of their C constant, so `custom`, `CUSTOM` and `SWITCH_EVENT_CUSTOM` are
+the same token.
 
 ## What this library guarantees
 

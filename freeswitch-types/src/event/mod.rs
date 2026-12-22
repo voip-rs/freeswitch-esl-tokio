@@ -147,9 +147,11 @@ impl EslEvent {
             .as_deref()
     }
 
-    /// Set the event body.
+    /// Set the event body, dropping the [`raw_body`](Self::raw_body) of the one
+    /// it replaces.
     pub fn set_body(&mut self, body: impl Into<String>) {
         self.body = Some(body.into());
+        self.raw_body = None;
     }
 
     /// Exact wire bytes of the event body when it was not valid UTF-8.

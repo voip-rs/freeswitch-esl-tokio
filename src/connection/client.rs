@@ -753,7 +753,8 @@ impl EslClient {
     ///
     /// The inverse of [`subscribe_events`](Self::subscribe_events). Accepts
     /// multiple event types to unsubscribe from at once. As with subscribing,
-    /// the order of `events` is not load-bearing.
+    /// the order of `events` is not load-bearing and an empty list sends
+    /// nothing.
     pub async fn nixevent<T: Borrow<EslEventType>>(
         &self,
         events: impl IntoIterator<Item = T>,
@@ -765,6 +766,9 @@ impl EslClient {
                     .as_str()
             })
             .collect();
+        if names.is_empty() {
+            return Ok(());
+        }
         let s = order_event_tokens(names, []).join(" ");
         self.send_nixevent(s)
             .await
