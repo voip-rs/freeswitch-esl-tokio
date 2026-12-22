@@ -961,6 +961,34 @@ mod tests {
         }
     }
 
+    /// The switch reads an empty value as "every filter on this header", and
+    /// deletes them all, for `filter` as for `filter delete`.
+    #[test]
+    fn an_empty_filter_value_is_refused() {
+        for command in [
+            EslCommand::Filter {
+                header: "Unique-ID".to_string(),
+                value: String::new(),
+            },
+            EslCommand::FilterDelete {
+                header: "Unique-ID".to_string(),
+                value: Some(String::new()),
+            },
+        ] {
+            let err = command
+                .to_wire_format()
+                .expect_err("an empty value");
+            assert!(matches!(err, EslError::MissingField { .. }), "{err}");
+            assert!(!err.is_recoverable(), "{err}");
+            assert!(!err.is_connection_error(), "{err}");
+            assert!(
+                err.to_string()
+                    .contains("filter"),
+                "{err}"
+            );
+        }
+    }
+
     #[test]
     fn test_filter_delete_all_wire_format() {
         assert_eq!(

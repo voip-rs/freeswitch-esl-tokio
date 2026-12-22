@@ -1115,6 +1115,27 @@ mod tests {
             .is_ok());
     }
 
+    /// The switch deletes the header's filters at one and answers `+OK`.
+    #[test]
+    fn an_empty_filter_value_is_refused_by_builders_and_config() {
+        let sub = || EventSubscription::new(EventFormat::Plain);
+        let config =
+            serde_json::from_str::<EventSubscription>(r#"{"format":"plain","filters":[["H",""]]}"#)
+                .map_err(|e| e.to_string());
+        for refused in [
+            sub()
+                .with_filter(EventHeader::UniqueId, "")
+                .map_err(|e| e.to_string()),
+            sub()
+                .with_filter_raw("H", "")
+                .map_err(|e| e.to_string()),
+            config,
+        ] {
+            let shown = refused.expect_err("an empty filter value");
+            assert!(shown.contains("filter value is empty"), "{shown}");
+        }
+    }
+
     #[test]
     fn filter_raw_rejects_nul() {
         assert!(EventSubscription::new(EventFormat::Plain)

@@ -1058,3 +1058,40 @@ async fn live_event_headers_read_alike_in_every_format() {
         );
     }
 }
+
+/// The switch answers `+OK filter added` to an empty value and deletes every
+/// filter on that header, so one refused here must leave the filter in force.
+#[tokio::test]
+#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
+async fn live_an_empty_filter_value_leaves_the_filters_in_force() {
+    let (client, mut events, _permit) = connect().await;
+    let prefix = format!("esl_test::empty_{}_", std::process::id());
+    let [stopped, let_through] = ["stopped", "let_through"].map(|t| format!("{prefix}{t}"));
+    client
+        .filter_raw("X-Test-Tag", &let_through)
+        .await
+        .unwrap();
+    client
+        .subscribe_events(EventFormat::Plain, &[EslEventType::General])
+        .await
+        .unwrap();
+
+    let refusals = [
+        client
+            .filter_raw("X-Test-Tag", "")
+            .await,
+        client
+            .filter_delete_raw("X-Test-Tag", Some(""))
+            .await,
+    ];
+    fire_tagged(&client, EslEventType::General, &stopped).await;
+    fire_tagged(&client, EslEventType::General, &let_through).await;
+    let seen = tags_until(&mut events, &prefix, &let_through).await;
+    assert_eq!(seen, [let_through]);
+    for refusal in refusals {
+        assert!(
+            matches!(refusal, Err(EslError::MissingField { .. })),
+            "{refusal:?}"
+        );
+    }
+}
