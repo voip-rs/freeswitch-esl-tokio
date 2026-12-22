@@ -2,7 +2,7 @@
 
 // qual:allow(coupling, sdp) reason: "channel dumps reuse the protocol decoder"
 use crate::{
-    constants::{FILTER_DELETE_ALL, HEADER_TERMINATOR, LINE_TERMINATOR},
+    constants::{FILTER_DELETE_ALL, HEADER_CONTENT_LENGTH, HEADER_TERMINATOR, LINE_TERMINATOR},
     error::{EslError, EslResult},
     event::FilterHeaderFault,
     event::{EslEvent, EventFormat},
@@ -369,12 +369,16 @@ impl EslCommand {
     }
 
     /// Build a command carrying an event as its header block and body.
+    ///
+    /// The switch reads a body at each `Content-Length`, so the event's own is
+    /// left out and the builder writes the only one.
     fn build_from_event(cmd: &str, event: &EslEvent) -> EslResult<String> {
         let mut builder = CommandBuilder::new(cmd);
 
         for (key, value) in event
             .headers()
             .iter()
+            .filter(|(key, _)| !key.eq_ignore_ascii_case(HEADER_CONTENT_LENGTH))
         {
             builder = builder.header(key, value)?;
         }

@@ -287,7 +287,7 @@ impl EslEvent {
             .headers
             .iter()
         {
-            if key == "Content-Length" {
+            if key.eq_ignore_ascii_case("Content-Length") {
                 continue;
             }
             result.extend([key, ": "]);

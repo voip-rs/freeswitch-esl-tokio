@@ -671,7 +671,8 @@ impl EslClient {
 
     /// Fire an event into FreeSWITCH's event bus.
     ///
-    /// Headers and body from the event are sent as-is (not percent-encoded).
+    /// Headers and body from the event are sent as-is (not percent-encoded),
+    /// except `Content-Length`, which is written from the body.
     /// If the event has a `unique-id` header, FreeSWITCH also queues it
     /// directly to that session.
     pub async fn sendevent(&self, event: EslEvent) -> EslResult<EslResponse> {
