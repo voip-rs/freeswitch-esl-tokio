@@ -6,7 +6,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::sdp::error::CodecStringError;
+use crate::sdp::error::{CodecNameFault, CodecStringError, FmtpFault};
 use crate::sdp::static_payload::{default_ptime, default_rate};
 use crate::switch_passes::separate::escape_inside_token;
 
@@ -14,41 +14,47 @@ use super::parse::{
     normalize_fmtp_trailing_space, parse_entry, split_codec_string, ENTRY_DELIMITER,
 };
 
-/// The first grammar-delimiter character in a name, or `None` when clean.
-///
-/// Names are emitted unescaped, unlike fmtp, so a delimiter here corrupts the
-/// re-parsed form.
-fn check_name_grammar(value: &str) -> Option<char> {
-    value
-        .chars()
-        .find(|&c| matches!(c, ',' | '@' | '~' | '.' | '\'' | '\\') || c.is_ascii_whitespace())
-}
-
 /// Whether `value` holds a byte that ends the ESL command or the switch's string.
 fn breaks_the_wire(value: &str) -> bool {
     value.contains(['\n', '\r', '\0'])
 }
 
-/// Refuse what neither a codec name nor a module name can hold: `\n`, `\r`, NUL, a leading `^^`,
-/// a grammar delimiter.
-fn validate_name_text(field: &'static str, value: String) -> Result<String, CodecStringError> {
-    if breaks_the_wire(&value) {
-        return Err(CodecStringError::wire_injection(field, value));
+/// What stops `value` from standing as a codec name or a module name.
+///
+/// Names are emitted unescaped, unlike fmtp, so a delimiter in one corrupts the re-parsed form.
+pub(crate) fn name_fault(value: &str) -> Option<CodecNameFault> {
+    if value.is_empty() {
+        Some(CodecNameFault::Empty)
+    } else if breaks_the_wire(value) {
+        Some(CodecNameFault::LineBreakOrNul)
+    } else if value.starts_with("^^") {
+        Some(CodecNameFault::SeparatorHead)
+    } else {
+        value
+            .chars()
+            .find(|&c| matches!(c, ',' | '@' | '~' | '.' | '\'' | '\\') || c.is_ascii_whitespace())
+            .map(CodecNameFault::Delimiter)
     }
-    if value.starts_with("^^") {
-        return Err(CodecStringError::separator_head(field, value));
-    }
-    match check_name_grammar(&value) {
-        Some(ch) => Err(CodecStringError::invalid_char_in_name(field, ch, value)),
-        None => Ok(value),
+}
+
+/// What stops `fmtp` from standing in an entry, with or without a module name on it.
+pub(crate) fn fmtp_fault(fmtp: &str, has_modname: bool) -> Option<FmtpFault> {
+    if breaks_the_wire(fmtp) {
+        Some(FmtpFault::LineBreakOrNul)
+    } else if fmtp.contains('@') {
+        Some(FmtpFault::At)
+    } else if fmtp.contains('.') && !has_modname {
+        Some(FmtpFault::DotWithoutModname)
+    } else {
+        None
     }
 }
 
 fn validate_name(name: String) -> Result<String, CodecStringError> {
-    if name.is_empty() {
-        return Err(CodecStringError::invalid_codec_name(name));
+    match name_fault(&name) {
+        Some(fault) => Err(CodecStringError::refused_name(fault, name)),
+        None => Ok(name),
     }
-    validate_name_text("name", name)
 }
 
 /// A single entry in a FreeSWITCH codec string.
@@ -217,10 +223,10 @@ impl CodecStringEntry {
     /// Returns the same errors as [`with_module`](Self::with_module).
     pub fn set_module(&mut self, modname: impl Into<String>) -> Result<(), CodecStringError> {
         let modname = modname.into();
-        if modname.is_empty() {
-            return Err(CodecStringError::EmptyModname);
+        if let Some(fault) = name_fault(&modname) {
+            return Err(CodecStringError::refused_modname(fault, modname));
         }
-        self.modname = Some(validate_name_text("modname", modname)?);
+        self.modname = Some(modname);
         Ok(())
     }
 
@@ -229,18 +235,11 @@ impl CodecStringEntry {
     /// Returns the same errors as [`with_fmtp`](Self::with_fmtp).
     pub fn set_fmtp(&mut self, fmtp: impl Into<String>) -> Result<(), CodecStringError> {
         let fmtp = normalize_fmtp_trailing_space(fmtp.into());
-        if breaks_the_wire(&fmtp) {
-            return Err(CodecStringError::wire_injection("fmtp", &fmtp));
-        }
-        if fmtp.contains('@') {
-            return Err(CodecStringError::at_in_fmtp(fmtp));
-        }
-        if fmtp.contains('.')
-            && self
-                .modname
-                .is_none()
-        {
-            return Err(CodecStringError::dot_in_fmtp_without_module(fmtp));
+        let has_modname = self
+            .modname
+            .is_some();
+        if let Some(fault) = fmtp_fault(&fmtp, has_modname) {
+            return Err(CodecStringError::refused_fmtp(fault, fmtp));
         }
         self.fmtp = Some(fmtp);
         Ok(())
@@ -258,9 +257,9 @@ impl CodecStringEntry {
     /// dot as the module boundary, silently dropping the codec. The entry is left
     /// unchanged on error.
     pub fn clear_module(&mut self) -> Result<(), CodecStringError> {
-        if let Some(ref f) = self.fmtp {
-            if f.contains('.') {
-                return Err(CodecStringError::dot_in_fmtp_without_module(f.clone()));
+        if let Some(fmtp) = &self.fmtp {
+            if let Some(fault) = fmtp_fault(fmtp, false) {
+                return Err(CodecStringError::refused_fmtp(fault, fmtp.clone()));
             }
         }
         self.modname = None;

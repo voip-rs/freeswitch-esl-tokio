@@ -38,7 +38,7 @@ use media_section::{is_image, parse_media_section, SessionDefaults};
 
 use crate::sdp::{
     codec::{NonCodecPayload, SdpCodec, SdpDirection, SdpMediaType},
-    codec_string::{CodecString, CodecStringEntry},
+    codec_string::{fmtp_fault, name_fault, CodecString, CodecStringEntry},
     error::{CodecStringError, SdpCodecError, SdpWarning, UnmappedPayload},
     options::CodecStringOptions,
     session,
@@ -471,61 +471,28 @@ impl SdpCodecs {
 /// `audio_codec_string`/`video_codec_string` must handle differently: a name that cannot
 /// be embedded at all (`Ok(None)` lenient / `Err` strict, the codec is skipped) versus an
 /// fmtp that cannot be embedded (the entry is still emitted with fmtp cleared).
-/// The fault, named without the value the error's own `Display` quotes back: these
-/// reasons describe a peer's bytes, not a codec string this caller wrote.
-fn unrepresentable_reason(e: &CodecStringError) -> &'static str {
-    match e {
-        CodecStringError::AtInFmtp(_) => "contains '@', which the qualifier split takes first",
-        CodecStringError::DotInFmtpWithoutModule(_) => {
-            "contains '.' with no module prefix, which the modname split takes first"
-        }
-        CodecStringError::WireInjection { .. } => "contains a line break or a NUL",
-        CodecStringError::SeparatorHead { .. } => "opens with '^^', which names a separator",
-        CodecStringError::InvalidCharInName { .. } => "contains a codec-string grammar delimiter",
-        CodecStringError::InvalidCodecName(_) => "is empty",
-        _ => "has no representation in the codec-string grammar",
-    }
-}
-
 fn codec_to_entry_lenient(
     codec: &SdpCodec,
     options: &CodecStringOptions,
-    mut warnings: Option<&mut Vec<SdpWarning>>,
+    warnings: Option<&mut Vec<SdpWarning>>,
 ) -> Result<Option<CodecStringEntry>, CodecStringError> {
-    let mut entry = match CodecStringEntry::new(codec.name()) {
-        Ok(e) => e,
-        Err(e) => {
-            return match warnings.as_deref_mut() {
-                None => Err(e),
-                Some(acc) => {
-                    acc.push(SdpWarning::codec_name_unrepresentable(
-                        codec.name(),
-                        unrepresentable_reason(&e),
-                    ));
-                    Ok(None)
-                }
-            };
-        }
-    };
+    if let Some(fault) = name_fault(codec.name()) {
+        let Some(acc) = warnings else {
+            return Err(CodecStringError::refused_name(fault, codec.name()));
+        };
+        acc.push(SdpWarning::codec_name_unrepresentable(codec.name(), fault));
+        return Ok(None);
+    }
+    let mut entry = CodecStringEntry::new(codec.name())?;
 
     if options.emits_fmtp() {
         if let Some(fmtp) = codec.fmtp() {
-            match entry
-                .clone()
-                .with_fmtp(fmtp)
-            {
-                Ok(with_fmtp) => entry = with_fmtp,
-                Err(e) => match warnings {
-                    None => return Err(e),
-                    Some(acc) => {
-                        acc.push(SdpWarning::fmtp_unrepresentable(
-                            codec.name(),
-                            fmtp,
-                            unrepresentable_reason(&e),
-                        ));
-                        // entry keeps no fmtp; qualifiers below still apply.
-                    }
-                },
+            match (fmtp_fault(fmtp, false), warnings) {
+                (None, _) => entry = entry.with_fmtp(fmtp)?,
+                (Some(fault), None) => return Err(CodecStringError::refused_fmtp(fault, fmtp)),
+                (Some(fault), Some(acc)) => {
+                    acc.push(SdpWarning::fmtp_unrepresentable(codec.name(), fmtp, fault));
+                }
             }
         }
     }
@@ -537,7 +504,7 @@ fn codec_to_entry_lenient(
 mod tests {
     use super::testutil::{codec_named, rtp_codec, sdp_header};
     use super::*;
-    use crate::sdp::NonCodecKind;
+    use crate::sdp::{CodecNameFault, FmtpFault, NonCodecKind};
 
     // --- static payload table ---
 
@@ -999,10 +966,12 @@ mod tests {
                 .is_none(),
             "unrepresentable fmtp must be cleared, not left dangling"
         );
-        assert_eq!(warnings.len(), 1);
         assert!(matches!(
-            warnings[0],
-            SdpWarning::FmtpUnrepresentable { .. }
+            warnings[..],
+            [SdpWarning::FmtpUnrepresentable {
+                fault: FmtpFault::DotWithoutModname,
+                ..
+            }]
         ));
     }
 
@@ -1095,10 +1064,12 @@ mod tests {
             .audio_codec_string(&CodecStringOptions::default(), Some(&mut warnings))
             .unwrap();
         assert!(cs.is_empty(), "the unrepresentable codec must be skipped");
-        assert_eq!(warnings.len(), 1);
         assert!(matches!(
-            warnings[0],
-            SdpWarning::CodecNameUnrepresentable { .. }
+            warnings[..],
+            [SdpWarning::CodecNameUnrepresentable {
+                fault: CodecNameFault::Delimiter('.'),
+                ..
+            }]
         ));
 
         let result = codecs.audio_codec_string(&CodecStringOptions::default(), None);
@@ -1120,7 +1091,10 @@ mod tests {
         assert_eq!(cs.entries()[0].name(), "PCMU");
         assert!(matches!(
             warnings[..],
-            [SdpWarning::CodecNameUnrepresentable { .. }]
+            [SdpWarning::CodecNameUnrepresentable {
+                fault: CodecNameFault::SeparatorHead,
+                ..
+            }]
         ));
         assert!(codecs
             .audio_codec_string(&CodecStringOptions::default(), None)

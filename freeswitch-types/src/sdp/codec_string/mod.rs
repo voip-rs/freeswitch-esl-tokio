@@ -18,11 +18,12 @@ mod entry;
 mod parse;
 
 pub use entry::CodecStringEntry;
+pub(crate) use entry::{fmtp_fault, name_fault};
 
 use std::fmt;
 use std::str::FromStr;
 
-use crate::sdp::error::{CodecStringError, SdpWarning};
+use crate::sdp::error::{CodecStringError, CodecStringWarning};
 use crate::sdp::static_payload::{default_ptime, default_rate};
 
 use parse::parse_codec_string_inner;
@@ -258,10 +259,10 @@ impl CodecString {
     ///
     /// Behaves like the [`FromStr`] impl except that qualifier values that overflow
     /// `u32` or carry no recognised letter are recorded as
-    /// [`SdpWarning::CodecStringQualifier`] in `warnings` rather than returning
+    /// [`CodecStringWarning::QualifierSkipped`] in `warnings` rather than returning
     /// an error. The affected qualifier is omitted from the parsed entry. A slot
     /// count over [`MAX_SWITCH_ENTRIES`](Self::MAX_SWITCH_ENTRIES) records
-    /// [`SdpWarning::CodecStringTruncated`] and every entry is still returned.
+    /// [`CodecStringWarning::Truncated`] and every entry is still returned.
     ///
     /// Use this when the input comes from a FreeSWITCH channel variable or any
     /// trusted internal source — FreeSWITCH itself logs these anomalies and
@@ -269,7 +270,7 @@ impl CodecString {
     /// control; those must be strictly correct.
     pub fn parse_lenient(
         s: &str,
-        warnings: &mut Vec<SdpWarning>,
+        warnings: &mut Vec<CodecStringWarning>,
     ) -> Result<Self, CodecStringError> {
         parse_codec_string_inner(s, Some(warnings))
     }
@@ -598,10 +599,7 @@ mod tests {
         let mut warnings = Vec::new();
         let cs = CodecString::parse_lenient(&s, &mut warnings).unwrap();
         assert_eq!(cs.len(), CodecString::MAX_SWITCH_ENTRIES + 1);
-        assert!(matches!(
-            warnings[0],
-            SdpWarning::CodecStringTruncated { .. }
-        ));
+        assert!(matches!(warnings[0], CodecStringWarning::Truncated { .. }));
     }
 
     #[test]
@@ -611,10 +609,7 @@ mod tests {
         let mut warnings = Vec::new();
         let cs = CodecString::parse_lenient(&s, &mut warnings).unwrap();
         assert_eq!(cs.len(), 1);
-        assert!(matches!(
-            warnings[0],
-            SdpWarning::CodecStringTruncated { .. }
-        ));
+        assert!(matches!(warnings[0], CodecStringWarning::Truncated { .. }));
     }
 
     // --- dedup() ---

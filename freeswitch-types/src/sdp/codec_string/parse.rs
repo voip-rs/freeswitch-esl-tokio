@@ -3,7 +3,7 @@
 //! Line numbers in this module index FreeSWITCH `v1.11.1`
 //! (`c2c59645f6911a76589e5008c4d73349ded44b65`).
 
-use crate::sdp::error::{CodecStringError, SdpWarning};
+use crate::sdp::error::{CodecStringError, CodecStringWarning, QualifierFault};
 use crate::sdp::num::atoi_prefix;
 use crate::switch_passes::separate::separate_string;
 
@@ -14,7 +14,7 @@ use super::CodecString;
 /// [`CodecString::parse_lenient`] (lenient, `warnings = Some`).
 pub(super) fn parse_codec_string_inner(
     s: &str,
-    mut warnings: Option<&mut Vec<SdpWarning>>,
+    mut warnings: Option<&mut Vec<CodecStringWarning>>,
 ) -> Result<CodecString, CodecStringError> {
     let tokens = split_codec_string(s)?;
     if tokens.len() > CodecString::MAX_SWITCH_ENTRIES {
@@ -25,10 +25,10 @@ pub(super) fn parse_codec_string_inner(
                     CodecString::MAX_SWITCH_ENTRIES,
                 ))
             }
-            Some(acc) => acc.push(SdpWarning::codec_string_truncated(
-                tokens.len(),
-                CodecString::MAX_SWITCH_ENTRIES,
-            )),
+            Some(acc) => acc.push(CodecStringWarning::Truncated {
+                entries: tokens.len(),
+                limit: CodecString::MAX_SWITCH_ENTRIES,
+            }),
         }
     }
 
@@ -79,7 +79,7 @@ pub(super) fn split_codec_string(s: &str) -> Result<Vec<String>, CodecStringErro
 /// qualifier is omitted from the entry.
 pub(super) fn parse_entry(
     token: &str,
-    mut warnings: Option<&mut Vec<SdpWarning>>,
+    mut warnings: Option<&mut Vec<CodecStringWarning>>,
 ) -> Result<CodecStringEntry, CodecStringError> {
     // `has_at` separates no `@` at all from a trailing one, which yields the same
     // empty remainder but is an empty qualifier part, like `@@`.
@@ -153,13 +153,16 @@ fn classify(part: &str) -> Option<Qualifier> {
 /// (`warnings = None`) fails, lenient records the fault and the part is skipped.
 fn qualifier_fault(
     part: &str,
-    reason: &str,
-    warnings: Option<&mut Vec<SdpWarning>>,
+    fault: QualifierFault,
+    warnings: Option<&mut Vec<CodecStringWarning>>,
 ) -> Result<(), CodecStringError> {
     match warnings {
-        None => Err(CodecStringError::qualifier_parse_error(part, reason)),
+        None => Err(CodecStringError::qualifier_parse_error(part, fault)),
         Some(acc) => {
-            acc.push(SdpWarning::codec_string_qualifier(part, reason));
+            acc.push(CodecStringWarning::QualifierSkipped {
+                raw: part.to_owned(),
+                fault,
+            });
             Ok(())
         }
     }
@@ -169,19 +172,19 @@ fn qualifier_fault(
 fn apply_qualifier_part(
     entry: &mut CodecStringEntry,
     part: &str,
-    warnings: Option<&mut Vec<SdpWarning>>,
+    warnings: Option<&mut Vec<CodecStringWarning>>,
 ) -> Result<(), CodecStringError> {
     let Some(qualifier) = classify(part) else {
-        return qualifier_fault(part, "no recognised qualifier letter", warnings);
+        return qualifier_fault(part, QualifierFault::NoLetter, warnings);
     };
 
     let Some(value) = atoi_prefix(part).0 else {
-        let reason = if part.starts_with(|c: char| c.is_ascii_digit()) {
-            "value overflows u32"
+        let fault = if part.starts_with(|c: char| c.is_ascii_digit()) {
+            QualifierFault::Overflow
         } else {
-            "no leading digits"
+            QualifierFault::NoDigits
         };
-        return qualifier_fault(part, reason, warnings);
+        return qualifier_fault(part, fault, warnings);
     };
 
     match qualifier {
@@ -276,6 +279,35 @@ mod tests {
             !warnings.is_empty(),
             "lenient parse must record a warning for the overflow"
         );
+    }
+
+    #[test]
+    fn a_qualifier_reports_the_same_fault_strict_and_lenient() {
+        let past_u32 = format!("{}h", u64::from(u32::MAX) + 1);
+        for (part, expected) in [
+            ("20", QualifierFault::NoLetter),
+            ("", QualifierFault::NoLetter),
+            ("xh", QualifierFault::NoDigits),
+            (past_u32.as_str(), QualifierFault::Overflow),
+        ] {
+            let input = format!("PCMU@{part}");
+            assert_eq!(
+                input.parse::<CodecString>(),
+                Err(CodecStringError::QualifierParseError {
+                    raw: part.to_owned(),
+                    fault: expected,
+                })
+            );
+            let mut warnings = Vec::new();
+            CodecString::parse_lenient(&input, &mut warnings).unwrap();
+            assert_eq!(
+                warnings,
+                [CodecStringWarning::QualifierSkipped {
+                    raw: part.to_owned(),
+                    fault: expected,
+                }]
+            );
+        }
     }
 
     // --- trailing `@` must behave like `@@`: an empty qualifier segment is a hard error ---

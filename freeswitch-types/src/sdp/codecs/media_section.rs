@@ -10,7 +10,7 @@ use crate::sdp::{
     UnmappedPayload,
 };
 
-use super::attrs::{attribute_tables, fmtp_param, parse_number, ptime_from_attrs};
+use super::attrs::{attribute_tables, fmtp_param, parse_number, ptime_from_attrs, Fmtp};
 
 /// What one section's walk inherits: the session-level packetization attributes and
 /// the direction already resolved for the section.
@@ -94,8 +94,11 @@ pub(super) fn parse_media_section(
         let fmtp = tables
             .fmtp
             .get(&pt)
-            .filter(|_| first)
-            .cloned();
+            .filter(|_| first);
+        let fmtp_value = fmtp.map(|fmtp| {
+            fmtp.value
+                .clone()
+        });
 
         // Leaves the walk here, where FreeSWITCH does (switch_core_media.c:5447/:5456),
         // ahead of the per-codec ptime and bitrate resolution below.
@@ -107,7 +110,7 @@ pub(super) fn parse_media_section(
                     payload_type: pt,
                     media_type: media_type.clone(),
                     clock_rate,
-                    fmtp,
+                    fmtp: fmtp_value,
                     has_rtpmap,
                 });
             continue;
@@ -119,13 +122,8 @@ pub(super) fn parse_media_section(
             _ => rtpmap_channels,
         };
 
-        let resolved = resolve_ptime_bitrate(
-            canonical,
-            pt,
-            fmtp.as_deref(),
-            media_ptime,
-            &mut section.warnings,
-        );
+        let resolved =
+            resolve_ptime_bitrate(canonical, pt, fmtp, media_ptime, &mut section.warnings);
 
         let mut codec = SdpCodec::new(media_type.clone(), pt, canonical, clock_rate)
             .with_direction(defaults.direction);
@@ -133,7 +131,7 @@ pub(super) fn parse_media_section(
             codec = codec.with_rtpmap();
         }
         *codec.channels_mut() = channels;
-        *codec.fmtp_mut() = fmtp;
+        *codec.fmtp_mut() = fmtp_value;
         *codec.ptime_mut() = resolved.ptime;
         *codec.maxptime_mut() = media_maxptime;
         *codec.bitrate_mut() = resolved.bitrate;
@@ -201,7 +199,7 @@ const CODEC_QUIRKS: [CodecQuirk; 4] = [
 fn resolve_ptime_bitrate(
     canonical: &str,
     payload_type: u8,
-    fmtp: Option<&str>,
+    fmtp: Option<&Fmtp>,
     media_ptime: Option<u32>,
     warnings: &mut Vec<SdpWarning>,
 ) -> PtimeBitrate {
@@ -220,7 +218,11 @@ fn resolve_ptime_bitrate(
         return out;
     };
 
-    let Some(fmtp) = fmtp else {
+    let Some(Fmtp {
+        value: fmtp,
+        offset,
+    }) = fmtp
+    else {
         if let Some((ptime, bitrate)) = quirk.no_fmtp {
             out.ptime = Some(ptime);
             out.bitrate = Some(bitrate);
@@ -232,20 +234,20 @@ fn resolve_ptime_bitrate(
         FmtpRule::None => {}
         FmtpRule::Ptime => {
             if let Some(p) = fmtp_param(fmtp, "ptime") {
-                if let Some(v) = parse_number(p, warnings, "fmtp ptime") {
+                if let Some(v) = parse_number(p, warnings, "fmtp ptime", *offset) {
                     out.ptime = Some(v);
                 }
             }
         }
         FmtpRule::IlbcMode => {
             out.ptime = Some(match fmtp_param(fmtp, "mode") {
-                Some(m) => parse_number(m, warnings, "fmtp mode").unwrap_or(30),
+                Some(m) => parse_number(m, warnings, "fmtp mode", *offset).unwrap_or(30),
                 None => 30,
             });
         }
         FmtpRule::Bitrate => {
             if let Some(raw) = fmtp_param(fmtp, "bitrate") {
-                if let Some(bitrate) = parse_number(raw, warnings, "fmtp bitrate") {
+                if let Some(bitrate) = parse_number(raw, warnings, "fmtp bitrate", *offset) {
                     out.bitrate = Some(bitrate);
                 }
             }

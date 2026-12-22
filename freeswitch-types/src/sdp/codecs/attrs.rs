@@ -49,7 +49,14 @@ fn rtpmap_entry(
 /// trailing whitespace is opaque `byte-string` content per RFC 8866, as it is to `parse_fmtp`.
 pub(super) struct AttrTables {
     pub(super) rtpmap: HashMap<u8, (String, u32, Option<u32>)>,
-    pub(super) fmtp: HashMap<u8, String>,
+    pub(super) fmtp: HashMap<u8, Fmtp>,
+}
+
+/// An `a=fmtp` value past its payload type.
+pub(super) struct Fmtp {
+    pub(super) value: String,
+    /// Where the attribute's line starts in the input.
+    pub(super) offset: usize,
 }
 
 /// Collect a section's rtpmap and fmtp attributes into payload-type lookup tables.
@@ -88,7 +95,13 @@ pub(super) fn attribute_tables(
         if fmtp {
             tables
                 .fmtp
-                .insert(pt, rest.to_string());
+                .insert(
+                    pt,
+                    Fmtp {
+                        value: rest.to_string(),
+                        offset: attr.offset,
+                    },
+                );
         } else if let Some(entry) = rtpmap_entry(rest, attr.offset, warnings) {
             tables
                 .rtpmap
@@ -117,15 +130,25 @@ pub(super) fn ptime_from_attrs(
         .find_map(|a| {
             a.value
                 .as_deref()
+                .map(|raw| (raw, a.offset))
         })
-        .map_or(inherited, |raw| parse_number(raw, warnings, name))
+        .map_or(inherited, |(raw, offset)| {
+            parse_number(raw, warnings, name, offset)
+        })
 }
 
 /// The positive number `raw` reads as under `atoi`, `None` with a warning where it reads as none.
-pub(super) fn parse_number(raw: &str, warnings: &mut Vec<SdpWarning>, attr: &str) -> Option<u32> {
+///
+/// `offset` is where the line holding it starts.
+pub(super) fn parse_number(
+    raw: &str,
+    warnings: &mut Vec<SdpWarning>,
+    attr: &str,
+    offset: usize,
+) -> Option<u32> {
     let number = atoi_positive(raw);
     if number.is_none() {
-        warnings.push(SdpWarning::unparseable_numeric_attribute(attr, raw));
+        warnings.push(SdpWarning::unparseable_numeric_attribute(attr, raw, offset));
     }
     number
 }
@@ -417,6 +440,33 @@ mod tests {
                 "{raw:?}"
             );
         }
+    }
+
+    /// The offset is the line's, wherever the number stands on it.
+    #[test]
+    fn an_unreadable_number_is_reported_at_its_line() {
+        let sdp = format!(
+            "{}a=ptime:x\r\nm=audio 5004 RTP/AVP 100 101\r\na=maxptime:y\r\n\
+             a=rtpmap:100 G7221/16000\r\na=rtpmap:101 opus/48000/2\r\n\
+             a=fmtp:101 useinbandfec=1;ptime=z\r\na=fmtp:100 bitrate=w\r\n",
+            sdp_header()
+        );
+        let codecs = SdpCodecs::parse(&sdp).unwrap();
+        let expected = [
+            ("ptime", "x", "a=ptime"),
+            ("maxptime", "y", "a=maxptime"),
+            ("fmtp bitrate", "w", "a=fmtp:100"),
+            ("fmtp ptime", "z", "a=fmtp:101"),
+        ]
+        .map(|(attribute, raw, line)| {
+            SdpWarning::unparseable_numeric_attribute(
+                attribute,
+                raw,
+                sdp.find(line)
+                    .unwrap(),
+            )
+        });
+        assert_eq!(codecs.warnings(), expected);
     }
 
     #[test]

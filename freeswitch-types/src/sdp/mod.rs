@@ -24,6 +24,9 @@ pub use codec::{
 };
 pub use codec_string::{CodecString, CodecStringEntry};
 pub use codecs::{SdpCodecEntry, SdpCodecs, SdpMediaSection, SdpParseOptions};
-pub use error::{CodecStringError, SdpCodecError, SdpWarning, SwitchRejection, UnmappedPayload};
+pub use error::{
+    CodecNameFault, CodecStringError, CodecStringWarning, FmtpFault, QualifierFault, SdpCodecError,
+    SdpWarning, SwitchRejection, UnmappedPayload,
+};
 pub use options::CodecStringOptions;
 pub use static_payload::{default_ptime, default_rate};

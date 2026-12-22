@@ -13,6 +13,7 @@ pub enum SdpCodecError {
     /// The input is not an SDP extraction can read.
     ///
     /// [`std::error::Error::source`] names the fault and its byte offset.
+    #[non_exhaustive]
     ParseFailure {
         /// The underlying parse error, preserved for `Error::source()`.
         source: Box<dyn std::error::Error + Send + Sync>,
@@ -44,6 +45,85 @@ impl std::error::Error for SdpCodecError {
     }
 }
 
+/// Why a codec name or a module name cannot stand in a codec string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CodecNameFault {
+    /// Empty.
+    Empty,
+    /// Contains `\n`, `\r` or a NUL.
+    LineBreakOrNul,
+    /// Opens with `^^`, which names the separator when it opens the string.
+    SeparatorHead,
+    /// Contains a character the grammar reads: `,` `@` `~` `.` `'` `\` or ASCII whitespace.
+    Delimiter(char),
+}
+
+impl fmt::Display for CodecNameFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("is empty"),
+            Self::LineBreakOrNul => f.write_str("contains a line break or a NUL"),
+            Self::SeparatorHead => {
+                f.write_str("opens with '^^', which names the codec string's separator")
+            }
+            Self::Delimiter(ch) => {
+                write!(f, "contains {ch:?}, a codec-string grammar delimiter")
+            }
+        }
+    }
+}
+
+/// Why an fmtp cannot stand in a codec-string entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FmtpFault {
+    /// Contains `\n`, `\r` or a NUL.
+    LineBreakOrNul,
+    /// Contains `@`, which the qualifier split takes first. No escape carries it.
+    At,
+    /// Contains `.` on an entry with no module name, which the module split takes first.
+    ///
+    /// The one fault the entry can be changed to avoid: the same fmtp is accepted once
+    /// [`CodecStringEntry::with_module`](super::CodecStringEntry::with_module) has named the
+    /// codec's module.
+    DotWithoutModname,
+}
+
+impl fmt::Display for FmtpFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::LineBreakOrNul => "contains a line break or a NUL",
+            Self::At => "contains '@', which the qualifier split takes first",
+            Self::DotWithoutModname => {
+                "contains '.' with no module prefix, which the modname split takes first"
+            }
+        })
+    }
+}
+
+/// Why a codec-string qualifier cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum QualifierFault {
+    /// Holds none of the letters that say which qualifier it is: `h`, `k`, `i`, `b`, `c`.
+    NoLetter,
+    /// Does not start with a digit.
+    NoDigits,
+    /// Its number is past `u32::MAX`.
+    Overflow,
+}
+
+impl fmt::Display for QualifierFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoLetter => "no recognised qualifier letter",
+            Self::NoDigits => "no leading digits",
+            Self::Overflow => "value overflows u32",
+        })
+    }
+}
+
 /// Failures building or parsing a FreeSWITCH codec-string entry.
 ///
 /// `Display` names a rejected name, module name or fmtp by its field and length, since the SDP
@@ -70,6 +150,7 @@ pub enum CodecStringError {
     /// ESL is a text protocol terminated by `\n\n`; any user-provided string
     /// reaching the wire without validation can inject arbitrary ESL commands.
     /// A NUL ends the string for the switch, which drops what follows it.
+    #[non_exhaustive]
     WireInjection {
         /// Name of the field that contained the invalid character, `"codec string"`
         /// for one being parsed.
@@ -82,13 +163,14 @@ pub enum CodecStringError {
     /// In strict mode (the [`FromStr`](std::str::FromStr) impl), a qualifier
     /// that overflows `u32` or carries no recognised letter (`h`/`k`/`i`/`b`/`c`)
     /// is a hard error: the data would otherwise be silently lost. In lenient mode
-    /// ([`CodecString::parse_lenient`](super::codec_string::CodecString::parse_lenient)) the same condition records a
-    /// [`SdpWarning::CodecStringQualifier`] and continues.
+    /// ([`CodecString::parse_lenient`](super::CodecString::parse_lenient)) the same condition records a
+    /// [`CodecStringWarning::QualifierSkipped`] and continues.
+    #[non_exhaustive]
     QualifierParseError {
-        /// The raw qualifier part that could not be parsed (e.g. `"9999999999h"`).
+        /// The raw qualifier part that could not be parsed.
         raw: String,
-        /// Why parsing failed.
-        reason: String,
+        /// Why it could not.
+        fault: QualifierFault,
     },
     /// A codec name or module name contains a character that is a grammar delimiter.
     ///
@@ -97,6 +179,7 @@ pub enum CodecStringError {
     /// in a name would corrupt the grammar when the string is re-parsed, breaking
     /// the round-trip invariant. The caller must not use such characters in codec
     /// names — no real FreeSWITCH codec name contains any of them.
+    #[non_exhaustive]
     InvalidCharInName {
         /// Name of the field (`"name"` or `"modname"`).
         field: String,
@@ -107,7 +190,7 @@ pub enum CodecStringError {
     },
     /// The input contains multiple comma-separated entries where a single entry was expected.
     ///
-    /// [`FromStr`](std::str::FromStr) for [`CodecStringEntry`](super::codec_string::CodecStringEntry)
+    /// [`FromStr`](std::str::FromStr) for [`CodecStringEntry`](super::CodecStringEntry)
     /// requires exactly one entry. A top-level (unescaped, unquoted) comma signals
     /// multiple entries — a silent take-first would hide the caller's mistake.
     MultipleEntries(String),
@@ -117,10 +200,11 @@ pub enum CodecStringError {
     /// (`switch_types.h:595`) and the entries past it are lost with no log and no
     /// return-value signal, so a string built past the cap negotiates something
     /// other than what it says.
+    #[non_exhaustive]
     TooManyEntries {
         /// How many entries the operation would have produced.
         entries: usize,
-        /// The cap, [`CodecString::MAX_SWITCH_ENTRIES`](super::codec_string::CodecString::MAX_SWITCH_ENTRIES).
+        /// The cap, [`CodecString::MAX_SWITCH_ENTRIES`](super::CodecString::MAX_SWITCH_ENTRIES).
         limit: usize,
     },
     /// A codec name or module name opens with `^^`.
@@ -128,6 +212,7 @@ pub enum CodecStringError {
     /// `switch_separate_string` reads a `^^` opening the codec string as naming the
     /// separator in the character after it, so as the first entry this one would
     /// re-delimit the whole string.
+    #[non_exhaustive]
     SeparatorHead {
         /// Name of the field (`"name"` or `"modname"`).
         field: String,
@@ -142,22 +227,40 @@ pub enum CodecStringError {
 }
 
 impl CodecStringError {
-    /// Construct a [`SeparatorHead`](CodecStringError::SeparatorHead) error.
-    pub(crate) fn separator_head(field: impl Into<String>, value: impl Into<String>) -> Self {
-        Self::SeparatorHead {
-            field: field.into(),
-            value: value.into(),
+    /// `value` refused as a codec name over `fault`.
+    pub(crate) fn refused_name(fault: CodecNameFault, value: impl Into<String>) -> Self {
+        Self::refused_name_text("name", fault, value)
+    }
+
+    /// `value` refused as a module name over `fault`.
+    pub(crate) fn refused_modname(fault: CodecNameFault, value: impl Into<String>) -> Self {
+        match fault {
+            CodecNameFault::Empty => Self::EmptyModname,
+            fault => Self::refused_name_text("modname", fault, value),
         }
     }
 
-    /// Construct an [`AtInFmtp`](CodecStringError::AtInFmtp) error.
-    pub(crate) fn at_in_fmtp(value: impl Into<String>) -> Self {
-        Self::AtInFmtp(value.into())
+    fn refused_name_text(
+        field: &'static str,
+        fault: CodecNameFault,
+        value: impl Into<String>,
+    ) -> Self {
+        let (field, value) = (field.to_owned(), value.into());
+        match fault {
+            CodecNameFault::Empty => Self::InvalidCodecName(value),
+            CodecNameFault::LineBreakOrNul => Self::WireInjection { field, value },
+            CodecNameFault::SeparatorHead => Self::SeparatorHead { field, value },
+            CodecNameFault::Delimiter(ch) => Self::InvalidCharInName { field, ch, value },
+        }
     }
 
-    /// Construct a [`DotInFmtpWithoutModule`](CodecStringError::DotInFmtpWithoutModule) error.
-    pub(crate) fn dot_in_fmtp_without_module(value: impl Into<String>) -> Self {
-        Self::DotInFmtpWithoutModule(value.into())
+    /// `value` refused as an fmtp over `fault`.
+    pub(crate) fn refused_fmtp(fault: FmtpFault, value: impl Into<String>) -> Self {
+        match fault {
+            FmtpFault::LineBreakOrNul => Self::wire_injection("fmtp", value),
+            FmtpFault::At => Self::AtInFmtp(value.into()),
+            FmtpFault::DotWithoutModname => Self::DotInFmtpWithoutModule(value.into()),
+        }
     }
 
     /// Construct an [`InvalidCodecName`](CodecStringError::InvalidCodecName) error.
@@ -174,23 +277,10 @@ impl CodecStringError {
     }
 
     /// Construct a [`QualifierParseError`](CodecStringError::QualifierParseError) error.
-    pub(crate) fn qualifier_parse_error(raw: impl Into<String>, reason: impl Into<String>) -> Self {
+    pub(crate) fn qualifier_parse_error(raw: impl Into<String>, fault: QualifierFault) -> Self {
         Self::QualifierParseError {
             raw: raw.into(),
-            reason: reason.into(),
-        }
-    }
-
-    /// Construct an [`InvalidCharInName`](CodecStringError::InvalidCharInName) error.
-    pub(crate) fn invalid_char_in_name(
-        field: impl Into<String>,
-        ch: char,
-        value: impl Into<String>,
-    ) -> Self {
-        Self::InvalidCharInName {
-            field: field.into(),
-            ch,
-            value: value.into(),
+            fault,
         }
     }
 
@@ -230,9 +320,9 @@ impl fmt::Display for CodecStringError {
                  the ESL command or the switch's string early",
                 value.len()
             ),
-            Self::QualifierParseError { raw, reason } => write!(
+            Self::QualifierParseError { raw, fault } => write!(
                 f,
-                "codec-string qualifier {raw:?} could not be parsed: {reason}"
+                "codec-string qualifier {raw:?} could not be parsed: {fault}"
             ),
             Self::InvalidCharInName { field, ch, value } => write!(
                 f,
@@ -299,75 +389,108 @@ impl fmt::Display for UnmappedPayload {
     }
 }
 
-/// A recoverable oddity recorded during SDP parsing rather than failed on.
+/// What [`CodecString::parse_lenient`](super::CodecString::parse_lenient) read past.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CodecStringWarning {
+    /// A qualifier could not be read and is omitted from its entry.
+    ///
+    /// The strict parse ([`FromStr`](std::str::FromStr)) refuses the string instead, with
+    /// [`CodecStringError::QualifierParseError`].
+    #[non_exhaustive]
+    QualifierSkipped {
+        /// The qualifier part as written.
+        raw: String,
+        /// Why it could not be read.
+        fault: QualifierFault,
+    },
+    /// The string holds more comma-separated slots than FreeSWITCH reads.
+    ///
+    /// Every entry parsed is returned; the switch itself keeps only the first
+    /// `limit` slots (`switch_types.h:595`), empty ones included, and loses the
+    /// rest with no log.
+    #[non_exhaustive]
+    Truncated {
+        /// How many comma-separated slots the input carried.
+        entries: usize,
+        /// The cap, [`CodecString::MAX_SWITCH_ENTRIES`](super::CodecString::MAX_SWITCH_ENTRIES).
+        limit: usize,
+    },
+}
+
+impl fmt::Display for CodecStringWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::QualifierSkipped { raw, fault } => write!(
+                f,
+                "a codec-string qualifier ({} bytes) was skipped during lenient parse: \
+                 {fault}",
+                raw.len()
+            ),
+            Self::Truncated { entries, limit } => write!(
+                f,
+                "codec string carries {entries} comma-separated slots; FreeSWITCH keeps \
+                 the first {limit} and drops the rest with no log"
+            ),
+        }
+    }
+}
+
+/// A recoverable oddity recorded while parsing an SDP or building a codec string from one,
+/// rather than failed on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SdpWarning {
-    /// A numeric SDP attribute could not be parsed as a positive integer.
+    /// A numeric attribute or fmtp parameter does not read as a positive integer.
     ///
     /// FreeSWITCH's `atoi` accepts `"abc"` as 0 and treats 0 as "not set".
     /// A strict parser records this as a warning rather than hard-failing so
     /// the session is not dropped over a cosmetic attribute.
+    #[non_exhaustive]
     UnparseableNumericAttribute {
-        /// The attribute name, e.g. `"ptime"` or `"maxptime"`.
+        /// The attribute name, e.g. `"ptime"` or `"maxptime"`, or `"fmtp "` and the name of a
+        /// parameter in an `a=fmtp`.
         attribute: String,
         /// The raw on-wire value that could not be parsed.
         raw_value: String,
-    },
-    /// A codec-string qualifier value was skipped during lenient parsing.
-    ///
-    /// Produced by [`CodecString::parse_lenient`](super::codec_string::CodecString::parse_lenient) when a qualifier overflows `u32`
-    /// or carries no recognised letter. The qualifier is omitted from the parsed entry.
-    /// In strict mode ([`FromStr`](std::str::FromStr)) the same condition is a hard error.
-    CodecStringQualifier {
-        /// The raw qualifier part that could not be parsed (e.g. `"9999999999h"`).
-        raw: String,
-        /// Why parsing failed.
-        reason: String,
+        /// The byte offset of the attribute's line, the `a=fmtp` line for a parameter.
+        offset: usize,
     },
     /// A codec's fmtp could not be embedded in the codec-string entry and was cleared.
     ///
     /// Occurs when the offer's `a=fmtp` value contains characters that are unrepresentable
     /// in the codec-string format (e.g. a dotted fmtp like `br=13.2-24.4` against a bare
     /// policy entry that has no module prefix). The codec entry is still emitted; only the
-    /// fmtp qualifier is absent. The original fmtp is preserved here for inspection.
+    /// fmtp qualifier is absent. The original fmtp is preserved here for inspection, and
+    /// for a caller that can answer [`FmtpFault::DotWithoutModname`] with a module name.
+    #[non_exhaustive]
     FmtpUnrepresentable {
         /// The codec name for which fmtp could not be embedded.
         codec_name: String,
         /// The fmtp value that could not be represented.
         fmtp: String,
-        /// Human-readable reason the fmtp could not be embedded.
-        reason: String,
+        /// Why it could not be embedded.
+        fault: FmtpFault,
     },
     /// An offered codec's `a=rtpmap` encoding name cannot be represented as a
     /// codec-string entry at all, and the codec was skipped.
     ///
-    /// Occurs when the name itself contains a codec-string grammar delimiter
-    /// (`,` `@` `~` `.` `'` `\` or ASCII whitespace). Unlike
+    /// [`CodecNameFault`] says why. Unlike
     /// [`FmtpUnrepresentable`](SdpWarning::FmtpUnrepresentable), there is no entry to fall
     /// back to — the whole codec is dropped, narrowing the emitted list. Distinct from
     /// [`UnmappedPayload`]: that payload type had no rtpmap name whatsoever, whereas this
     /// one has a name that simply cannot survive the codec-string grammar.
+    #[non_exhaustive]
     CodecNameUnrepresentable {
         /// The raw, unrepresentable encoding name from `a=rtpmap`.
         codec_name: String,
-        /// Human-readable reason the name could not be embedded.
-        reason: String,
-    },
-    /// A lenient parse read more comma-separated slots than FreeSWITCH would.
-    ///
-    /// Every entry parsed is returned; the switch itself keeps only the first
-    /// `limit` slots (`switch_types.h:595`), empty ones included, and loses the
-    /// rest with no log.
-    CodecStringTruncated {
-        /// How many comma-separated slots the input carried.
-        entries: usize,
-        /// The cap, [`CodecString::MAX_SWITCH_ENTRIES`](super::codec_string::CodecString::MAX_SWITCH_ENTRIES).
-        limit: usize,
+        /// Why it could not be embedded.
+        fault: CodecNameFault,
     },
     /// FreeSWITCH's SDP parser refuses this offer, so the switch derives no codecs from it.
     ///
     /// Only the first refusal is reported: the switch's parse ends there.
+    #[non_exhaustive]
     SwitchRejects {
         /// What the switch's parser refuses.
         reason: SwitchRejection,
@@ -378,11 +501,13 @@ pub enum SdpWarning {
     ///
     /// It ends at a line of at most one character after leading spaces and tabs, or at a NUL;
     /// `&sdp[..offset]` is what it read, and parsing that prefix gives the switch's view.
+    #[non_exhaustive]
     SwitchStopsReading {
         /// The byte offset where the switch's parse ends.
         offset: usize,
     },
     /// The switch drops this `a=rtpmap` or `a=fmtp`: its payload type is unreadable.
+    #[non_exhaustive]
     PayloadAttributeIgnored {
         /// The byte offset of the attribute's line.
         offset: usize,
@@ -391,6 +516,7 @@ pub enum SdpWarning {
     ///
     /// The switch reads the field with C's `atoi`, which the C standard leaves undefined on
     /// overflow: what the switch then matches against depends on its C library.
+    #[non_exhaustive]
     RtpmapChannelsOverflow {
         /// The byte offset of the attribute's line.
         offset: usize,
@@ -445,21 +571,12 @@ impl SdpWarning {
     pub(crate) fn unparseable_numeric_attribute(
         attribute: impl Into<String>,
         raw_value: impl Into<String>,
+        offset: usize,
     ) -> Self {
         Self::UnparseableNumericAttribute {
             attribute: attribute.into(),
             raw_value: raw_value.into(),
-        }
-    }
-
-    /// Construct a [`CodecStringQualifier`](SdpWarning::CodecStringQualifier) warning.
-    pub(crate) fn codec_string_qualifier(
-        raw: impl Into<String>,
-        reason: impl Into<String>,
-    ) -> Self {
-        Self::CodecStringQualifier {
-            raw: raw.into(),
-            reason: reason.into(),
+            offset,
         }
     }
 
@@ -467,29 +584,24 @@ impl SdpWarning {
     pub(crate) fn fmtp_unrepresentable(
         codec_name: impl Into<String>,
         fmtp: impl Into<String>,
-        reason: impl Into<String>,
+        fault: FmtpFault,
     ) -> Self {
         Self::FmtpUnrepresentable {
             codec_name: codec_name.into(),
             fmtp: fmtp.into(),
-            reason: reason.into(),
+            fault,
         }
     }
 
     /// Construct a [`CodecNameUnrepresentable`](SdpWarning::CodecNameUnrepresentable) warning.
     pub(crate) fn codec_name_unrepresentable(
         codec_name: impl Into<String>,
-        reason: impl Into<String>,
+        fault: CodecNameFault,
     ) -> Self {
         Self::CodecNameUnrepresentable {
             codec_name: codec_name.into(),
-            reason: reason.into(),
+            fault,
         }
-    }
-
-    /// Construct a [`CodecStringTruncated`](SdpWarning::CodecStringTruncated) warning.
-    pub(crate) fn codec_string_truncated(entries: usize, limit: usize) -> Self {
-        Self::CodecStringTruncated { entries, limit }
     }
 }
 
@@ -499,39 +611,29 @@ impl fmt::Display for SdpWarning {
             Self::UnparseableNumericAttribute {
                 attribute,
                 raw_value,
+                offset,
             } => write!(
                 f,
-                "a={attribute} value ({} bytes) is not a valid positive integer; \
-                 treated as not set",
+                "a={attribute} value ({} bytes) at byte {offset} is not a valid positive \
+                 integer; treated as not set",
                 raw_value.len()
-            ),
-            Self::CodecStringQualifier { raw, reason } => write!(
-                f,
-                "a codec-string qualifier ({} bytes) was skipped during lenient parse: \
-                 {reason}",
-                raw.len()
             ),
             Self::FmtpUnrepresentable {
                 codec_name,
                 fmtp,
-                reason,
+                fault,
             } => write!(
                 f,
                 "the a=fmtp ({} bytes) of an offered codec ({} bytes) could not be embedded \
-                 in the codec-string entry and was cleared: it {reason}",
+                 in the codec-string entry and was cleared: it {fault}",
                 fmtp.len(),
                 codec_name.len()
             ),
-            Self::CodecNameUnrepresentable { codec_name, reason } => write!(
+            Self::CodecNameUnrepresentable { codec_name, fault } => write!(
                 f,
                 "an offered codec name ({} bytes) cannot be a codec-string entry and was \
-                 skipped: it {reason}",
+                 skipped: it {fault}",
                 codec_name.len()
-            ),
-            Self::CodecStringTruncated { entries, limit } => write!(
-                f,
-                "codec string carries {entries} comma-separated slots; FreeSWITCH keeps \
-                 the first {limit} and drops the rest with no log"
             ),
             Self::SwitchRejects {
                 reason,
@@ -610,7 +712,7 @@ mod tests {
 
     #[test]
     fn codec_string_error_at_in_fmtp() {
-        let e = CodecStringError::at_in_fmtp("br=13.2@24.4");
+        let e = CodecStringError::refused_fmtp(FmtpFault::At, "br=13.2@24.4");
         let msg = e.to_string();
         assert!(msg.contains('@'));
         assert!(msg.contains("qualifier"));
@@ -618,7 +720,7 @@ mod tests {
 
     #[test]
     fn codec_string_error_dot_in_fmtp_without_module() {
-        let e = CodecStringError::dot_in_fmtp_without_module("br=13.2-24.4");
+        let e = CodecStringError::refused_fmtp(FmtpFault::DotWithoutModname, "br=13.2-24.4");
         let msg = e.to_string();
         assert!(msg.contains('.'));
         assert!(msg.contains("silently dropped"));
@@ -637,18 +739,6 @@ mod tests {
         let msg = e.to_string();
         assert!(msg.contains("line break"));
         assert!(msg.contains("name"));
-    }
-
-    #[test]
-    fn codec_string_error_equality() {
-        assert_eq!(
-            CodecStringError::at_in_fmtp("x"),
-            CodecStringError::at_in_fmtp("x")
-        );
-        assert_ne!(
-            CodecStringError::at_in_fmtp("x"),
-            CodecStringError::at_in_fmtp("y")
-        );
     }
 
     // --- UnmappedPayload ---
@@ -671,47 +761,40 @@ mod tests {
     // --- SdpWarning ---
 
     #[test]
-    fn sdp_warning_unparseable_numeric_attribute() {
-        let w = SdpWarning::unparseable_numeric_attribute("ptime", "abc");
-        match &w {
-            SdpWarning::UnparseableNumericAttribute {
-                attribute,
-                raw_value,
-            } => {
-                assert_eq!(attribute, "ptime");
-                assert_eq!(raw_value, "abc");
-            }
-            #[allow(unreachable_patterns)]
-            _ => panic!("wrong variant"),
-        }
-    }
-
-    #[test]
-    fn sdp_warning_display_names_fields_and_lengths_not_peer_values() {
-        let cases: &[(SdpWarning, &str, &str)] = &[
+    fn warnings_name_fields_and_lengths_not_peer_values() {
+        let cases = [
             (
-                SdpWarning::unparseable_numeric_attribute("maxptime", "abcdef"),
-                "maxptime",
+                SdpWarning::unparseable_numeric_attribute("maxptime", "abcdef", 42).to_string(),
+                "byte 42",
                 "abcdef",
             ),
             (
-                SdpWarning::fmtp_unrepresentable("EVS", "br=13.2-24.4", "contains a dot"),
+                SdpWarning::fmtp_unrepresentable(
+                    "EVS",
+                    "br=13.2-24.4",
+                    FmtpFault::DotWithoutModname,
+                )
+                .to_string(),
                 "12 bytes",
                 "br=13.2-24.4",
             ),
             (
-                SdpWarning::codec_name_unrepresentable("bad,name", "contains a delimiter"),
+                SdpWarning::codec_name_unrepresentable("bad,name", CodecNameFault::Delimiter(','))
+                    .to_string(),
                 "8 bytes",
                 "bad,name",
             ),
             (
-                SdpWarning::codec_string_qualifier("sekret", "no recognised qualifier letter"),
+                CodecStringWarning::QualifierSkipped {
+                    raw: "sekret".to_owned(),
+                    fault: QualifierFault::NoLetter,
+                }
+                .to_string(),
                 "6 bytes",
                 "sekret",
             ),
         ];
-        for (warning, expected, forbidden) in cases {
-            let msg = warning.to_string();
+        for (msg, expected, forbidden) in cases {
             assert!(msg.contains(expected), "{msg}");
             assert!(!msg.contains(forbidden), "warning quoted its input: {msg}");
         }
@@ -764,12 +847,5 @@ mod tests {
         assert!(!missing.contains("byte"), "{missing}");
         let stop = SdpWarning::SwitchStopsReading { offset: 7 }.to_string();
         assert!(stop.contains("byte 7"), "{stop}");
-    }
-
-    #[test]
-    fn sdp_warning_equality() {
-        let a = SdpWarning::unparseable_numeric_attribute("ptime", "abc");
-        let b = SdpWarning::unparseable_numeric_attribute("ptime", "abc");
-        assert_eq!(a, b);
     }
 }
