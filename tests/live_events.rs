@@ -8,13 +8,14 @@
 mod live_common;
 
 use freeswitch_esl_tokio::{
-    DivertMode, EslCommand, EslError, EslEvent, EslEventPriority, EslEventType, EventFormat,
-    EventHeader, EventSubscription, HeaderLookup, ReplyStatus,
+    DivertMode, EslClient, EslCommand, EslError, EslEvent, EslEventPriority, EslEventStream,
+    EslEventType, EventFormat, EventHeader, EventSubscription, HeaderLookup, ReplyStatus,
 };
 use live_common::{
     connect, custom_roundtrip, custom_roundtrip_as, percent_escape_tree, switch_version,
     PercentEscape,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -812,4 +813,154 @@ async fn live_bare_custom_delivers_no_subclassed_events() {
             Err(_) => break,
         }
     }
+}
+
+/// Fire `event_type` carrying `tag`, from `client`, on the switch's own bus.
+async fn fire_tagged(client: &EslClient, event_type: EslEventType, tag: &str) {
+    let mut event = EslEvent::with_type(event_type);
+    event.set_header("X-Test-Tag", tag);
+    if event_type == EslEventType::Custom {
+        event.set_header("Event-Subclass", tag);
+    }
+    client
+        .sendevent(event)
+        .await
+        .unwrap()
+        .check()
+        .expect("sendevent rejected");
+}
+
+/// The tags of this test's events, read until `last` arrives or 5 s pass.
+async fn tags_until(events: &mut EslEventStream, prefix: &str, last: &str) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut seen = Vec::new();
+    while !seen
+        .iter()
+        .any(|tag| tag == last)
+    {
+        match tokio::time::timeout_at(deadline, events.recv()).await {
+            Ok(Some(Ok(evt))) => seen.extend(
+                evt.header_str("X-Test-Tag")
+                    .filter(|tag| tag.starts_with(prefix))
+                    .map(str::to_string),
+            ),
+            Ok(Some(Err(e))) => panic!("event error: {e}"),
+            Ok(None) => panic!("event stream closed"),
+            Err(_) => break,
+        }
+    }
+    seen
+}
+
+/// After each change of subscription, what the new one names still arrives and
+/// a type only the old one named does not.
+#[tokio::test]
+#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
+async fn live_resubscribe_from_keeps_every_wanted_event() {
+    let prefix = format!("esl_test::resub_{}_", std::process::id());
+    let subclass = format!("{prefix}sub");
+    let plain = || EventSubscription::new(EventFormat::Plain);
+    let with_subclass = || {
+        plain()
+            .with_custom_subclass(subclass.as_str())
+            .unwrap()
+    };
+    let transitions = [
+        (
+            "ALL to a list",
+            EventSubscription::all(EventFormat::Plain),
+            with_subclass().with_event(EslEventType::General),
+            false,
+        ),
+        (
+            "a list to ALL",
+            with_subclass().with_event(EslEventType::General),
+            EventSubscription::all(EventFormat::Plain),
+            true,
+        ),
+        (
+            "raw to typed",
+            with_subclass()
+                .with_event(EslEventType::Trap)
+                .with_event_raw("GENERAL")
+                .unwrap(),
+            with_subclass().with_event(EslEventType::General),
+            false,
+        ),
+    ];
+    for (label, old, new, trap_wanted) in transitions {
+        let (client, mut events, _permit) = connect().await;
+        client
+            .apply_subscription(&old)
+            .await
+            .unwrap();
+        client
+            .resubscribe_from(&old, &new)
+            .await
+            .unwrap_or_else(|e| panic!("{label}: {e}"));
+
+        let [trap, general] = ["trap", "general"].map(|t| format!("{prefix}{t}"));
+        fire_tagged(&client, EslEventType::Trap, &trap).await;
+        fire_tagged(&client, EslEventType::Custom, &subclass).await;
+        fire_tagged(&client, EslEventType::General, &general).await;
+        let seen = tags_until(&mut events, &prefix, &general).await;
+        assert!(seen.contains(&general), "{label}: GENERAL lost: {seen:?}");
+        assert!(seen.contains(&subclass), "{label}: CUSTOM lost: {seen:?}");
+        assert_eq!(seen.contains(&trap), trap_wanted, "{label}: {seen:?}");
+    }
+}
+
+/// An event both filter lists let through is delivered while they are swapped:
+/// another connection keeps firing it, and no number is missing.
+#[tokio::test]
+#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
+async fn live_resubscribe_from_swaps_filters_without_a_gap() {
+    const SWAPS: usize = 40;
+    let (client, mut events, _permit) = connect().await;
+    let (pump, _pump_events, _pump_permit) = connect().await;
+    let prefix = format!("esl_test::filter_{}_", std::process::id());
+
+    let filtered = |stale: &str| {
+        EventSubscription::new(EventFormat::Plain)
+            .with_event(EslEventType::General)
+            .with_filter_raw("X-Test-Other", format!("{prefix}{stale}"))
+            .unwrap()
+            .with_filter_raw("X-Test-Tag", format!("/^{prefix}/"))
+            .unwrap()
+    };
+    let subs = [filtered("a"), filtered("b")];
+    client
+        .apply_subscription(&subs[0])
+        .await
+        .unwrap();
+
+    let stop = AtomicBool::new(false);
+    let (fired, ()) = tokio::join!(
+        async {
+            let mut fired = 0;
+            while !stop.load(Ordering::Relaxed) {
+                fire_tagged(&pump, EslEventType::General, &format!("{prefix}{fired}")).await;
+                fired += 1;
+            }
+            fired
+        },
+        async {
+            for swap in 0..SWAPS {
+                client
+                    .resubscribe_from(&subs[swap % 2], &subs[(swap + 1) % 2])
+                    .await
+                    .unwrap();
+            }
+            stop.store(true, Ordering::Relaxed);
+        }
+    );
+    assert!(fired > SWAPS, "only {fired} events over {SWAPS} swaps");
+
+    let last = format!("{prefix}last");
+    fire_tagged(&pump, EslEventType::General, &last).await;
+    let seen = tags_until(&mut events, &prefix, &last).await;
+    let missing: Vec<usize> = (0..fired)
+        .filter(|n| !seen.contains(&format!("{prefix}{n}")))
+        .collect();
+    assert!(missing.is_empty(), "{} of {fired} lost", missing.len());
 }
