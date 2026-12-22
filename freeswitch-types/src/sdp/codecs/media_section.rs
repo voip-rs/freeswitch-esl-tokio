@@ -10,7 +10,7 @@ use crate::sdp::{
     UnmappedPayload,
 };
 
-use super::attrs::{attribute_tables, fmtp_param, parse_ptime_value, ptime_from_attrs};
+use super::attrs::{attribute_tables, fmtp_param, parse_number, ptime_from_attrs};
 
 /// What one section's walk inherits: the session-level packetization attributes and
 /// the direction already resolved for the section.
@@ -59,11 +59,13 @@ pub(super) fn parse_media_section(
 ) -> MediaSection {
     let mut section = MediaSection::default();
 
-    // Media-level attributes override session-level.
-    let media_ptime =
-        ptime_from_attrs(attributes, "ptime", &mut section.warnings).or(defaults.ptime);
-    let media_maxptime =
-        ptime_from_attrs(attributes, "maxptime", &mut section.warnings).or(defaults.maxptime);
+    let media_ptime = ptime_from_attrs(attributes, "ptime", defaults.ptime, &mut section.warnings);
+    let media_maxptime = ptime_from_attrs(
+        attributes,
+        "maxptime",
+        defaults.maxptime,
+        &mut section.warnings,
+    );
 
     let tables = attribute_tables(attributes, &mut section.warnings);
 
@@ -233,25 +235,21 @@ fn resolve_ptime_bitrate(
         FmtpRule::None => {}
         FmtpRule::Ptime => {
             if let Some(p) = fmtp_param(fmtp, "ptime") {
-                if let Some(v) = parse_ptime_value(p, warnings, "fmtp ptime") {
+                if let Some(v) = parse_number(p, warnings, "fmtp ptime") {
                     out.ptime = Some(v);
                 }
             }
         }
         FmtpRule::IlbcMode => {
             out.ptime = Some(match fmtp_param(fmtp, "mode") {
-                Some(m) => parse_ptime_value(m, warnings, "fmtp mode").unwrap_or(30),
+                Some(m) => parse_number(m, warnings, "fmtp mode").unwrap_or(30),
                 None => 30,
             });
         }
         FmtpRule::Bitrate => {
             if let Some(raw) = fmtp_param(fmtp, "bitrate") {
-                match raw.parse::<u32>() {
-                    Ok(bitrate) => out.bitrate = Some(bitrate),
-                    Err(_) => warnings.push(SdpWarning::unparseable_numeric_attribute(
-                        "fmtp bitrate",
-                        raw,
-                    )),
+                if let Some(bitrate) = parse_number(raw, warnings, "fmtp bitrate") {
+                    out.bitrate = Some(bitrate);
                 }
             }
         }

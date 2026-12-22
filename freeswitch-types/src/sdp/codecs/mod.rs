@@ -221,8 +221,9 @@ impl SdpCodecs {
         };
 
         // Session-level defaults; media-level attributes override these per section.
-        let session_ptime = ptime_from_attrs(&attributes, "ptime", &mut result.warnings);
-        let session_maxptime = ptime_from_attrs(&attributes, "maxptime", &mut result.warnings);
+        let session_ptime = ptime_from_attrs(&attributes, "ptime", None, &mut result.warnings);
+        let session_maxptime =
+            ptime_from_attrs(&attributes, "maxptime", None, &mut result.warnings);
         let session_direction = direction_from_attrs(&attributes).unwrap_or(SdpDirection::SendRecv);
 
         for media in &medias {

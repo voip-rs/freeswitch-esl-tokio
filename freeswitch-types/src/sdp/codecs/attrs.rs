@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use crate::sdp::error::SdpWarning;
-use crate::sdp::num::atoi_prefix;
+use crate::sdp::num::{atoi_positive, atoi_prefix, atoi_start};
 use crate::sdp::session::{self, payload_type, rtpmap};
 use crate::sdp::SdpDirection;
 
@@ -30,7 +30,7 @@ fn rtpmap_entry(
     let channels = rtpmap
         .params
         .map(|params| {
-            let digits = params.trim_start_matches([' ', '\t']);
+            let digits = atoi_start(&params);
             match atoi_prefix(digits) {
                 (Some(channels), _) => channels,
                 (None, after) if after.len() < digits.len() => {
@@ -99,45 +99,35 @@ pub(super) fn attribute_tables(
     tables
 }
 
-/// Return ptime from the first matching attribute, recording a warning if unparseable.
+/// The number the first `name` attribute carrying a value sets, `inherited` where there is none.
+///
+/// One that reads as unset still replaces `inherited`, as the switch's assignment does.
 pub(super) fn ptime_from_attrs(
     attrs: &[session::Attribute],
     name: &str,
+    inherited: Option<u32>,
     warnings: &mut Vec<SdpWarning>,
 ) -> Option<u32> {
     attrs
         .iter()
-        .find(|a| {
+        .filter(|a| {
             a.attribute
                 .eq_ignore_ascii_case(name)
         })
-        .and_then(|a| {
+        .find_map(|a| {
             a.value
                 .as_deref()
         })
-        .and_then(|v| parse_ptime_value(v, warnings, name))
+        .map_or(inherited, |raw| parse_number(raw, warnings, name))
 }
 
-/// Parse a ptime/mode/interval string with FreeSWITCH-compatible tolerance.
-///
-/// Accepts an integer or a decimal with trailing fraction (`20.0` → 20).
-/// Zero and junk values are treated as unset and a warning is recorded.
-pub(super) fn parse_ptime_value(
-    raw: &str,
-    warnings: &mut Vec<SdpWarning>,
-    attr: &str,
-) -> Option<u32> {
-    // Strip trailing fractional part — upstream uses atoi, which does the same.
-    let int_str = raw
-        .split_once('.')
-        .map_or(raw, |(prefix, _)| prefix);
-    match atoi_prefix(int_str) {
-        (Some(n), "") if n != 0 => Some(n),
-        _ => {
-            warnings.push(SdpWarning::unparseable_numeric_attribute(attr, raw));
-            None
-        }
+/// The positive number `raw` reads as under `atoi`, `None` with a warning where it reads as none.
+pub(super) fn parse_number(raw: &str, warnings: &mut Vec<SdpWarning>, attr: &str) -> Option<u32> {
+    let number = atoi_positive(raw);
+    if number.is_none() {
+        warnings.push(SdpWarning::unparseable_numeric_attribute(attr, raw));
     }
+    number
 }
 
 /// The direction the last direction attribute in the list sets, if any.
