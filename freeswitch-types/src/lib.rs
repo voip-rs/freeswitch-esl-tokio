@@ -83,7 +83,7 @@ pub use commands::{
 };
 #[cfg(feature = "esl")]
 pub use event::{
-    EslEvent, EslEventPriority, EslEventType, EventFormat, EventSubscription,
+    EslEvent, EslEventPriority, EslEventType, EslEventTypeValue, EventFormat, EventSubscription,
     EventSubscriptionError, FilterHeaderFault, ParseEventFormatError, ParseEventTypeError,
     ParsePriorityError,
 };

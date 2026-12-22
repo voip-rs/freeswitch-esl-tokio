@@ -376,6 +376,23 @@ esl_event_types! {
 
 parse_error! { ParseEventTypeError("event type"); }
 
+wire_value! {
+    /// An `Event-Name` value as the switch sent it, typed when this crate lists
+    /// the event.
+    ///
+    /// Serde reads a name the way [`EslEventType`]'s does, so a listed name in
+    /// another casing, or stored as its variant name, comes back as `Known` where
+    /// `FromStr` keeps it `Unrecognized`.
+    pub enum EslEventTypeValue {
+        /// An event this crate lists.
+        Known(EslEventType),
+        /// A name this crate does not list, as received.
+        Unrecognized(Box<str>),
+    }
+    label: "event type";
+    tests: esl_event_type_value_tests;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

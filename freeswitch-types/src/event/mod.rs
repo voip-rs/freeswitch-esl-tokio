@@ -9,7 +9,7 @@ mod event_type;
 mod format;
 mod subscription;
 
-pub use event_type::{EslEventType, ParseEventTypeError};
+pub use event_type::{EslEventType, EslEventTypeValue, ParseEventTypeError};
 pub use format::{EventFormat, ParseEventFormatError};
 #[doc(hidden)]
 pub use subscription::event_name_key;
@@ -89,9 +89,23 @@ impl EslEvent {
     /// is not a recognized [`EslEventType`] variant. Single source of
     /// truth: the header. Mutating `Event-Name` via `set_header` will
     /// be reflected on the next call.
+    ///
+    /// [`event_type_value()`](Self::event_type_value) tells the two apart.
     pub fn event_type(&self) -> Option<EslEventType> {
         self.header(EventHeader::EventName)
             .and_then(EslEventType::parse_event_type)
+    }
+
+    /// The `Event-Name` header; a name this crate does not list is kept as
+    /// [`EslEventTypeValue::Unrecognized`]. `None` if the header is absent.
+    ///
+    /// Its [`known()`](EslEventTypeValue::known) is what
+    /// [`event_type()`](Self::event_type) returns.
+    pub fn event_type_value(&self) -> Option<EslEventTypeValue> {
+        let Ok(value) = self
+            .header(EventHeader::EventName)?
+            .parse();
+        Some(value)
     }
 
     /// Look up a header by a typed name: an [`EventHeader`], or a consumer enum
@@ -421,6 +435,26 @@ mod tests {
                 .header(SiteHeader::Action),
             Some("dispatch")
         );
+    }
+
+    #[test]
+    fn event_type_value_separates_an_absent_name_from_an_unlisted_one() {
+        let mut event = EslEvent::new();
+        assert_eq!(event.event_type_value(), None);
+        for (name, known) in [
+            ("HEARTBEAT", Some(EslEventType::Heartbeat)),
+            ("SOME_FUTURE_EVENT", None),
+            // The switch writes capitals only, so another casing is not its name.
+            ("heartbeat", None),
+        ] {
+            event.set_header("Event-Name", name);
+            let value = event
+                .event_type_value()
+                .expect("Event-Name is present");
+            assert_eq!(value.as_str(), name);
+            assert_eq!(value.known(), known, "{name}");
+            assert_eq!(event.event_type(), known, "{name}");
+        }
     }
 
     #[test]

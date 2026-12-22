@@ -76,6 +76,159 @@ macro_rules! wire_serde {
     };
 }
 
+/// Generate the value enum a reader returns for a wire enum: `Known` for a listed
+/// name, `Unrecognized` holding any other as received, so no name fails to read.
+///
+/// The variants are written out so each carries its own docs; `$label` names the
+/// value in the serde error.
+macro_rules! wire_value {
+    (
+        $(#[$value_meta:meta])*
+        $vis:vis enum $Value:ident {
+            $(#[$known_meta:meta])*
+            Known($Enum:ident),
+            $(#[$unrecognized_meta:meta])*
+            Unrecognized(Box<str>),
+        }
+        label: $label:literal;
+        tests: $tests_mod:ident;
+    ) => {
+        $(#[$value_meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
+        $vis enum $Value {
+            $(#[$known_meta])*
+            Known($Enum),
+            $(#[$unrecognized_meta])*
+            Unrecognized(Box<str>),
+        }
+
+        impl $Value {
+            /// The wire name, or the received text for an unrecognized one.
+            pub fn as_str(&self) -> &str {
+                match self {
+                    Self::Known(known) => known.as_str(),
+                    Self::Unrecognized(name) => name,
+                }
+            }
+
+            /// The typed value, `None` when unrecognized.
+            pub fn known(&self) -> Option<$Enum> {
+                match self {
+                    Self::Known(known) => Some(*known),
+                    Self::Unrecognized(_) => None,
+                }
+            }
+        }
+
+        impl From<$Enum> for $Value {
+            fn from(known: $Enum) -> Self {
+                Self::Known(known)
+            }
+        }
+
+        impl ::std::fmt::Display for $Value {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl ::std::str::FromStr for $Value {
+            type Err = ::std::convert::Infallible;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                Ok(s.parse::<$Enum>()
+                    .map_or_else(|_| Self::Unrecognized(s.into()), Self::Known))
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        impl serde::Serialize for $Value {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        impl<'de> serde::Deserialize<'de> for $Value {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                use serde::de::IntoDeserializer;
+
+                // serde's own message quotes the value; serde_name replaces it the same way.
+                let name = String::deserialize(deserializer).map_err(|_| {
+                    <D::Error as serde::de::Error>::custom(concat!(
+                        "invalid ",
+                        $label,
+                        ": expected a string"
+                    ))
+                })?;
+                let as_known: serde::de::value::StrDeserializer<'_, serde::de::value::Error> =
+                    name.as_str()
+                        .into_deserializer();
+                Ok($Enum::deserialize(as_known)
+                    .map_or_else(|_| Self::Unrecognized(name.into()), Self::Known))
+            }
+        }
+
+        #[cfg(test)]
+        mod $tests_mod {
+            use super::*;
+
+            const UNLISTED: &str = "__NO_SUCH_WIRE_NAME__";
+
+            #[test]
+            fn every_listed_name_is_known() {
+                for &known in $Enum::ALL {
+                    let value: $Value = known.as_str().parse().unwrap();
+                    assert_eq!(value, $Value::Known(known));
+                    assert_eq!(value, known.into());
+                    assert_eq!(value.to_string(), known.as_str());
+                    assert_eq!(value.known(), Some(known));
+                }
+            }
+
+            #[test]
+            fn any_other_name_is_kept_verbatim() {
+                let recased = $Enum::ALL[0].as_str().to_ascii_lowercase();
+                for name in ["UNKNOWN", UNLISTED, &recased, ""] {
+                    let value: $Value = name.parse().unwrap();
+                    assert_eq!(value, $Value::Unrecognized(name.into()));
+                    assert_eq!(value.to_string(), name);
+                    assert_eq!(value.known(), None);
+                }
+            }
+
+            /// 2.x stored the variant name; serde folds case as the enum's own does.
+            #[cfg(feature = "serde")]
+            #[test]
+            fn serde_writes_the_name_and_reads_what_the_enum_reads() {
+                let read = |s: &str| -> $Value {
+                    serde_json::from_str(&serde_json::to_string(s).unwrap()).unwrap()
+                };
+                for &known in $Enum::ALL {
+                    let value = $Value::Known(known);
+                    assert_eq!(serde_json::to_value(&value).unwrap(), known.as_str());
+                    let recased = known.as_str().to_ascii_lowercase();
+                    for form in [known.as_str(), &recased, &format!("{known:?}")] {
+                        assert_eq!(read(form), value, "{form:?}");
+                    }
+                }
+                let unlisted = $Value::Unrecognized(UNLISTED.into());
+                assert_eq!(serde_json::to_value(&unlisted).unwrap(), UNLISTED);
+                assert_eq!(read(UNLISTED), unlisted);
+            }
+
+            #[cfg(feature = "serde")]
+            #[test]
+            fn serde_error_does_not_quote_the_input() {
+                let err = serde_json::from_str::<$Value>("1234567").unwrap_err().to_string();
+                assert!(err.contains($label), "{err}");
+                assert!(!err.contains("1234567"), "{err}");
+            }
+        }
+    };
+}
+
 /// [`sip_header_catalog::define_header_enum!`] with this crate's serde instead of
 /// the catalog's, which reads back no 2.x variant name.
 ///
