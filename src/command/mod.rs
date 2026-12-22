@@ -3,7 +3,7 @@
 // qual:allow(coupling, sdp) reason: "channel dumps reuse the protocol decoder"
 use crate::{
     constants::{FILTER_DELETE_ALL, HEADER_CONTENT_LENGTH, HEADER_TERMINATOR, LINE_TERMINATOR},
-    error::{EslError, EslResult},
+    error::{AuthUserFault, EslError, EslResult},
     event::FilterHeaderFault,
     event::{EslEvent, EventFormat},
     headers::EventHeader,
@@ -68,15 +68,21 @@ fn atoi_seconds(field: &'static str, duration: Duration) -> EslResult<u64> {
     Ok(seconds)
 }
 
-/// Refuse a `userauth` user mod_event_socket would split elsewhere: it starts
-/// the password at a `:` on either side of the `@`, and never escapes one.
+/// Refuse a `userauth` user mod_event_socket would not read as `user@domain`:
+/// it starts the password at a `:` on either side of the `@`, and never escapes
+/// one.
 pub(crate) fn check_userauth_user(user: &str) -> EslResult<()> {
-    if user.contains(':') {
-        return Err(EslError::ColonInAuthUser {
-            user: user.to_string(),
-        });
-    }
-    Ok(())
+    let fault = match user.split_once('@') {
+        _ if user.contains(':') => AuthUserFault::Colon,
+        None => AuthUserFault::MissingDomain,
+        Some(("", _)) => AuthUserFault::EmptyUser,
+        Some((_, "")) => AuthUserFault::EmptyDomain,
+        Some(_) => return Ok(()),
+    };
+    Err(EslError::InvalidAuthUser {
+        user: user.to_string(),
+        fault,
+    })
 }
 
 /// Refuse a filter header carrying the `fault` that [`FilterHeaderFault`] found.

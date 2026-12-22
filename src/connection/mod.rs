@@ -12,7 +12,7 @@ use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
 use crate::{
-    command::EslResponse,
+    command::{check_userauth_user, EslResponse},
     constants::{DEFAULT_TIMEOUT_MS, MAX_EVENT_QUEUE_SIZE, SOCKET_BUF_SIZE},
     error::{EslError, EslResult},
     event::EslEvent,
@@ -598,7 +598,8 @@ impl EslClient {
     ///
     /// The credential lives only in the [`AuthMethod`]; every other connect
     /// constructor is a shorthand for this one. A directory user must be
-    /// spelled `user@domain`.
+    /// spelled `user@domain`; any other is refused with
+    /// [`EslError::InvalidAuthUser`] before the switch is dialed.
     pub async fn connect_with_auth(
         host: &str,
         port: u16,
@@ -606,11 +607,7 @@ impl EslClient {
         options: EslConnectOptions,
     ) -> EslResult<(Self, EslEventStream)> {
         if let AuthMethod::User { user, .. } = &method {
-            if !user.contains('@') {
-                return Err(EslError::auth_failed(
-                    "userauth user has no @domain (e.g. admin@default)",
-                ));
-            }
+            check_userauth_user(user)?;
         }
 
         info!("Connecting to FreeSWITCH at {}:{}", host, port);

@@ -13,7 +13,7 @@
 //!   can run it twice.
 //! - **Neither**: sending the same thing again fails the same way. A caller
 //!   value the library refused before sending (`WireTerminatorInField`,
-//!   `TransferArgument`, `Originate`, …), a credential the switch refused at
+//!   `InvalidAuthUser`, `TransferArgument`, `Originate`, …), a credential the switch refused at
 //!   connect (`AuthenticationFailed`), or a value the switch sent that did not
 //!   parse (`HeaderParse`, an event or response body). Fix the input or the
 //!   configuration; a reconnect loop on these only spins. `UnsolicitedReply`
@@ -257,15 +257,14 @@ pub enum EslError {
         timeout_ms: u64,
     },
 
-    /// A `userauth` user holding a `:`, where mod_event_socket ends the user or
-    /// the domain and starts the password. Nothing was sent.
-    #[error(
-        "userauth user ({} bytes) holds a ':', where the switch starts the password",
-        user.len()
-    )]
-    ColonInAuthUser {
+    /// A `userauth` user mod_event_socket would not read as `user@domain`.
+    /// Refused here, before anything was sent: the switch never saw it.
+    #[error("userauth user ({} bytes) {fault}", user.len())]
+    InvalidAuthUser {
         /// The user as given.
         user: String,
+        /// How the switch would misread it.
+        fault: AuthUserFault,
     },
 
     /// A channel variable the switch would not deliver as written, from
@@ -357,6 +356,33 @@ pub enum EslError {
         /// Position of the first one.
         offset: usize,
     },
+}
+
+/// How mod_event_socket would misread a `userauth` user, on
+/// [`EslError::InvalidAuthUser`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuthUserFault {
+    /// A `:`, where the switch ends the user or the domain and starts the
+    /// password.
+    Colon,
+    /// No `@domain`.
+    MissingDomain,
+    /// Nothing before the `@`.
+    EmptyUser,
+    /// Nothing after the `@`.
+    EmptyDomain,
+}
+
+impl std::fmt::Display for AuthUserFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Colon => "holds a ':', where the switch starts the password",
+            Self::MissingDomain => "has no @domain (e.g. admin@default)",
+            Self::EmptyUser => "is empty before the @",
+            Self::EmptyDomain => "has an empty domain",
+        })
+    }
 }
 
 fn reply_content_type(response: &EslResponse) -> &str {
@@ -532,7 +558,7 @@ impl EslError {
             EslError::MissingField { .. } => false,
             EslError::ConnectTimeout { .. } => false,
             EslError::HandshakeTimeout { .. } => false,
-            EslError::ColonInAuthUser { .. } => false,
+            EslError::InvalidAuthUser { .. } => false,
             EslError::UndeliverableVariable(_) => false,
             EslError::InvalidBodyLine { .. } => false,
             EslError::UnsolicitedReply { .. } => false,
@@ -594,7 +620,7 @@ impl EslError {
             EslError::MissingField { .. } => false,
             EslError::ConnectTimeout { .. } => true,
             EslError::HandshakeTimeout { .. } => true,
-            EslError::ColonInAuthUser { .. } => false,
+            EslError::InvalidAuthUser { .. } => false,
             EslError::UndeliverableVariable(_) => false,
             EslError::InvalidBodyLine { .. } => false,
             EslError::UnsolicitedReply { .. } => false,
@@ -938,8 +964,9 @@ mod tests {
             (EslError::ConnectTimeout { timeout_ms: 5000 }, true, false),
             (EslError::HandshakeTimeout { timeout_ms: 5000 }, true, false),
             (
-                EslError::ColonInAuthUser {
+                EslError::InvalidAuthUser {
                     user: "a:b@c".into(),
+                    fault: AuthUserFault::Colon,
                 },
                 false,
                 false,
@@ -1093,8 +1120,9 @@ mod tests {
             EslError::UnexpectedReply {
                 reply_text: secret.into(),
             },
-            EslError::ColonInAuthUser {
+            EslError::InvalidAuthUser {
                 user: format!("{secret}:x@example.com"),
+                fault: AuthUserFault::Colon,
             },
             EslError::InvalidBodyLine {
                 context: "event body",

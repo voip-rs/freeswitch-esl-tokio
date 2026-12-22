@@ -39,9 +39,10 @@ impl AuthMethod {
 
     /// Authenticate as a directory user, spelled `user@domain`.
     ///
-    /// Refuses a user holding a `:` with [`EslError::ColonInAuthUser`]: the switch
-    /// would read part of it as the password. The password may hold any character
-    /// but a line break or NUL.
+    /// Refuses a user with a `:`, part of which the switch would read as the
+    /// password, and one without a user or a domain, with
+    /// [`EslError::InvalidAuthUser`]. The password may hold any character but a
+    /// line break or NUL.
     pub fn user(user: impl Into<String>, password: impl Into<String>) -> EslResult<Self> {
         let user = user.into();
         check_userauth_user(&user)?;
@@ -269,15 +270,24 @@ fn salvage_truncated_auth_response(parser: &mut EslParser) -> EslResult<Option<E
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::AuthUserFault;
     use tokio::io::AsyncReadExt;
 
     #[test]
-    fn user_refuses_a_colon_on_either_side_of_the_at() {
-        for user in ["adm:in@default", "admin@def:ault"] {
-            assert!(matches!(
-                AuthMethod::user(user, "pass"),
-                Err(EslError::ColonInAuthUser { .. })
-            ));
+    fn user_names_what_the_switch_would_misread() {
+        for (user, want) in [
+            ("adm:in@default", AuthUserFault::Colon),
+            ("admin@def:ault", AuthUserFault::Colon),
+            ("admin", AuthUserFault::MissingDomain),
+            ("", AuthUserFault::MissingDomain),
+            ("@default", AuthUserFault::EmptyUser),
+            ("admin@", AuthUserFault::EmptyDomain),
+        ] {
+            let err = AuthMethod::user(user, "pass").expect_err(user);
+            assert!(
+                matches!(&err, EslError::InvalidAuthUser { user: u, fault } if u == user && *fault == want),
+                "{user:?}: {err:?}"
+            );
         }
         assert!(AuthMethod::user("admin@default", "pa:ss@word").is_ok());
     }
