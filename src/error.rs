@@ -31,8 +31,10 @@ use freeswitch_types::variables::ParseLoopbackLegError;
 use freeswitch_types::UndeliverableVariable;
 use freeswitch_types::{
     ParseAnswerStateError, ParseCallDirectionError, ParseCallStateError, ParseChannelStateError,
-    ParseGatewayRegStateError, ParseHangupCauseError, ParseHeaderError, ParsePriorityError,
-    ParseSipStatusCodeError, ParseTimetableError,
+    ParseGatewayPingStatusError, ParseGatewayRegStateError, ParseHangupCauseError,
+    ParseHeaderError, ParseNumericHeaderError, ParsePriorityError, ParseReadResultError,
+    ParseSipHangupDispositionError, ParseSipStatusCodeError, ParseSipUserPingStatusError,
+    ParseSofiaEventSubclassError, ParseTimetableError,
 };
 use thiserror::Error;
 
@@ -444,6 +446,12 @@ esl_error_from_header_parse! {
     ParsePriorityError,
     ParseTimetableError,
     ParseSipStatusCodeError,
+    ParseReadResultError,
+    ParseSipHangupDispositionError,
+    ParseSofiaEventSubclassError,
+    ParseGatewayPingStatusError,
+    ParseSipUserPingStatusError,
+    ParseNumericHeaderError,
 }
 
 /// [`EslError::display_chain`]'s adapter.

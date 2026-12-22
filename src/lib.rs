@@ -180,16 +180,16 @@ pub use freeswitch_types::{
     ParseDialStringCarrierError, ParseDialplanTypeError, ParseEventFormatError,
     ParseEventHeaderError, ParseEventTypeError, ParseFreeswitchVersionError,
     ParseGatewayPingStatusError, ParseGatewayRegStateError, ParseGroupCallOrderError,
-    ParseHangupCauseError, ParseHeaderError, ParseLogLevelError, ParsePriorityError,
-    ParseReadResultError, ParseSipHangupDispositionError, ParseSipPassthroughError,
-    ParseSipStatusCodeError, ParseSipUserPingStatusError, ParseSofiaEventSubclassError,
-    ParseTimetableError, ParseTimetableFieldError, ParseTimetablePrefixError, ReadResult,
-    RtpStatUnit, SipHangupDisposition, SipHeaderPrefix, SipPassthroughHeader, SipUserPingStatus,
-    SofiaChannelName, SofiaEventSubclass, TimetableField, TimetablePrefix, UndeliverableVariable,
-    UnvouchedVersion, UuidAnswer, UuidBridge, UuidDeflect, UuidGetVar, UuidHold, UuidHoldAction,
-    UuidKill, UuidSendDtmf, UuidSetVar, UuidTransfer, VariableFault, VariableName, VariablePart,
-    Variables, VariablesType, DEFAULT_ESL_PASSWORD, DEFAULT_ESL_PORT, MAX_ARRAY_ITEMS,
-    VARIABLE_PREFIX,
+    ParseHangupCauseError, ParseHeaderError, ParseLogLevelError, ParseNumericHeaderError,
+    ParsePriorityError, ParseReadResultError, ParseSipHangupDispositionError,
+    ParseSipPassthroughError, ParseSipStatusCodeError, ParseSipUserPingStatusError,
+    ParseSofiaEventSubclassError, ParseTimetableError, ParseTimetableFieldError,
+    ParseTimetablePrefixError, ReadResult, RtpStatUnit, SipHangupDisposition, SipHeaderPrefix,
+    SipPassthroughHeader, SipUserPingStatus, SofiaChannelName, SofiaEventSubclass, TimetableField,
+    TimetablePrefix, UndeliverableVariable, UnvouchedVersion, UuidAnswer, UuidBridge, UuidDeflect,
+    UuidGetVar, UuidHold, UuidHoldAction, UuidKill, UuidSendDtmf, UuidSetVar, UuidTransfer,
+    VariableFault, VariableName, VariablePart, Variables, VariablesType, DEFAULT_ESL_PASSWORD,
+    DEFAULT_ESL_PORT, MAX_ARRAY_ITEMS, VARIABLE_PREFIX,
 };
 
 #[cfg(doctest)]
@@ -237,7 +237,8 @@ pub use error::{AuthUserFault, CommandFailure, EslError, EslResult};
 #[allow(unused_imports)]
 mod root_reexports {
     use crate::{
-        log_level::LogLevel, variable_key, version::FreeswitchVersion, ParseReadResultError,
-        ParseSipHangupDispositionError, ReadResult, SipHangupDisposition,
+        log_level::LogLevel, variable_key, version::FreeswitchVersion, EslEventTypeValue,
+        ParseNumericHeaderError, ParseReadResultError, ParseSipHangupDispositionError,
+        ParseTimetableFieldError, ReadResult, SipHangupDisposition,
     };
 }

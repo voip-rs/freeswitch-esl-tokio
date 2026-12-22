@@ -91,7 +91,9 @@ pub use headers::{
     case_alias_key, normalize_header_key, EventHeader, EventHeaderName, ParseEventHeaderError,
 };
 pub use log_level::{LogLevel, ParseLogLevelError};
-pub use lookup::{variable_key, HeaderLookup, ParseHeaderError, ParseSipStatusCodeError};
+pub use lookup::{
+    variable_key, HeaderLookup, ParseHeaderError, ParseNumericHeaderError, ParseSipStatusCodeError,
+};
 #[cfg(feature = "esl")]
 pub use lossy_values::{LossyValue, LossyValues};
 pub use sip_header_catalog::{

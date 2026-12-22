@@ -1969,3 +1969,38 @@ async fn live_multipart_reads_alike_from_one_part_or_several() {
         }
     }
 }
+
+/// `uuid_recv_dtmf` takes a digit's length in milliseconds and the event
+/// reports it in units of 1/8 ms.
+#[tokio::test]
+#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
+async fn live_dtmf_event_reports_eighths_of_a_millisecond() {
+    let (client, mut events, _permit) = connect().await;
+    client
+        .subscribe_events(EventFormat::Plain, &[EslEventType::Dtmf])
+        .await
+        .unwrap();
+    let anchor = parked_anchor(&client, "null/anchor").await;
+    let sent = client
+        .api(&format!("uuid_recv_dtmf {anchor} 5@300"))
+        .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let event = wait_for_own_event(&mut events, &anchor, EslEventType::Dtmf, deadline).await;
+    kill_channel(&client, &anchor).await;
+
+    sent.expect("uuid_recv_dtmf transport error")
+        .api_result()
+        .expect("uuid_recv_dtmf refused");
+    let event = event.expect("a DTMF event");
+    assert_eq!(event.dtmf_duration(), Ok(Some(300 * 8)));
+    assert_eq!(event.dtmf_source(), Some("APP"));
+    assert!(event
+        .event_sequence()
+        .unwrap()
+        .is_some_and(|n| n > 0));
+    // Past 2020 in microseconds; seconds or milliseconds would not be.
+    assert!(event
+        .event_date_timestamp()
+        .unwrap()
+        .is_some_and(|t| t > 1_577_836_800_000_000));
+}

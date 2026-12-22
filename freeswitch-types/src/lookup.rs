@@ -73,6 +73,46 @@ fn parse_sip_status_code(raw: &str) -> Result<u16, ParseSipStatusCodeError> {
     }
 }
 
+/// Error returned when a header holding a number does not read as one in the
+/// range the switch prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ParseNumericHeaderError {
+    /// The header that was read.
+    pub header: EventHeader,
+    /// Its value as received.
+    pub value: String,
+}
+
+impl std::fmt::Display for ParseNumericHeaderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "invalid number in {} ({} bytes)",
+            self.header,
+            self.value
+                .len()
+        )
+    }
+}
+
+impl std::error::Error for ParseNumericHeaderError {}
+
+/// The value `raw` of `header` as a number, naming the header when it is not one.
+fn numeric_header<T: FromStr>(
+    header: EventHeader,
+    raw: Option<&str>,
+) -> Result<Option<T>, ParseNumericHeaderError> {
+    raw.map(|raw| {
+        raw.parse()
+            .map_err(|_| ParseNumericHeaderError {
+                header,
+                value: raw.to_string(),
+            })
+    })
+    .transpose()
+}
+
 /// Trait for looking up ESL headers and channel variables from any key-value store.
 ///
 /// Implementors provide two methods -- `header_str(&str)` and `variable_str(&str)` --
@@ -268,21 +308,32 @@ pub trait HeaderLookup: SipHeaderRows {
     }
 
     /// `Event-Date-Timestamp` header (microseconds since epoch).
-    fn event_date_timestamp(&self) -> Option<&str> {
-        self.header(EventHeader::EventDateTimestamp)
+    ///
+    /// Returns `Ok(None)` if the header is absent, `Err` if present but unparseable.
+    fn event_date_timestamp(&self) -> Result<Option<u64>, ParseNumericHeaderError> {
+        let header = EventHeader::EventDateTimestamp;
+        numeric_header(header, self.header(header))
     }
 
     /// `Event-Sequence` header (sequential event counter).
-    fn event_sequence(&self) -> Option<&str> {
-        self.header(EventHeader::EventSequence)
+    ///
+    /// Returns `Ok(None)` if the header is absent, `Err` if present but unparseable.
+    fn event_sequence(&self) -> Result<Option<u64>, ParseNumericHeaderError> {
+        let header = EventHeader::EventSequence;
+        numeric_header(header, self.header(header))
     }
 
-    /// `DTMF-Duration` header (digit duration in milliseconds).
-    fn dtmf_duration(&self) -> Option<&str> {
-        self.header(EventHeader::DtmfDuration)
+    /// `DTMF-Duration` header: how long the digit lasted, in units of 1/8 ms, so
+    /// `2000` is 250 ms.
+    ///
+    /// Returns `Ok(None)` if the header is absent, `Err` if present but unparseable.
+    fn dtmf_duration(&self) -> Result<Option<u32>, ParseNumericHeaderError> {
+        let header = EventHeader::DtmfDuration;
+        numeric_header(header, self.header(header))
     }
 
-    /// `DTMF-Source` header (e.g. `rtp`, `inband`).
+    /// `DTMF-Source` header: `INBAND_AUDIO`, `RTP`, `ENDPOINT` (signaling), `APP`
+    /// (injected by an application) or `UNKNOWN`.
     fn dtmf_source(&self) -> Option<&str> {
         self.header(EventHeader::DtmfSource)
     }
@@ -559,6 +610,20 @@ pub enum ParseHeaderError {
     Timetable(ParseTimetableError),
     /// From [`sip_status_code`](HeaderLookup::sip_status_code).
     SipStatusCode(ParseSipStatusCodeError),
+    /// From [`read_result`](HeaderLookup::read_result).
+    ReadResult(ParseReadResultError),
+    /// From [`sip_hangup_disposition`](HeaderLookup::sip_hangup_disposition).
+    SipHangupDisposition(ParseSipHangupDispositionError),
+    /// From [`sofia_event_subclass`](HeaderLookup::sofia_event_subclass).
+    SofiaEventSubclass(ParseSofiaEventSubclassError),
+    /// From [`gateway_ping_status`](HeaderLookup::gateway_ping_status).
+    GatewayPingStatus(ParseGatewayPingStatusError),
+    /// From [`sip_user_ping_status`](HeaderLookup::sip_user_ping_status).
+    SipUserPingStatus(ParseSipUserPingStatusError),
+    /// From [`event_date_timestamp`](HeaderLookup::event_date_timestamp),
+    /// [`event_sequence`](HeaderLookup::event_sequence) and
+    /// [`dtmf_duration`](HeaderLookup::dtmf_duration).
+    Number(ParseNumericHeaderError),
 }
 
 /// `From` for each variant, plus the two trait impls over every variant.
@@ -608,6 +673,12 @@ parse_header_error_impls! {
     Priority(ParsePriorityError) => "event priority",
     Timetable(ParseTimetableError) => "channel timetable",
     SipStatusCode(ParseSipStatusCodeError) => "SIP status code",
+    ReadResult(ParseReadResultError) => "read result",
+    SipHangupDisposition(ParseSipHangupDispositionError) => "SIP hangup disposition",
+    SofiaEventSubclass(ParseSofiaEventSubclassError) => "sofia event subclass",
+    GatewayPingStatus(ParseGatewayPingStatusError) => "gateway ping status",
+    SipUserPingStatus(ParseSipUserPingStatusError) => "SIP user ping status",
+    Number(ParseNumericHeaderError) => "numeric header",
 }
 
 #[cfg(all(test, feature = "esl"))]
