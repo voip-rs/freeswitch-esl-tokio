@@ -110,11 +110,12 @@ pub enum CauseReading {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LegWarning {
-    /// The pair has no `=`, so nothing is installed.
+    /// The pair has no `=`, or nothing after it, so nothing is installed. `Display` names it by
+    /// its length, since the tail of a value cut at an unescaped separator reads as one.
     PairIgnored {
         /// Index among the leg's blocks.
         block: usize,
-        /// Variable name.
+        /// The pair's text ahead of any `=`.
         key: String,
     },
     /// The value is empty, which deletes every earlier value of the key.
@@ -901,7 +902,8 @@ impl fmt::Display for LegWarning {
             Self::PairIgnored { block, key } => {
                 write!(
                     f,
-                    "pair {key} in block {block} has no value and is not installed"
+                    "a pair ({} bytes) in block {block} has no value and is not installed",
+                    key.len()
                 )
             }
             Self::PairCleared { block, key } => {

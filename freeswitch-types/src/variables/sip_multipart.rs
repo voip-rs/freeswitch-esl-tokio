@@ -30,7 +30,7 @@ pub enum MultipartBodyError {
 impl fmt::Display for MultipartBodyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Array(e) => write!(f, "{e}"),
+            Self::Array(_) => f.write_str("unreadable ARRAY:: value in a multipart variable"),
             Self::MissingSeparator { index, len } => write!(
                 f,
                 "malformed multipart entry {index} ({len} bytes): no ':' between MIME type and body"

@@ -141,19 +141,17 @@ impl std::fmt::Display for ParseSipPassthroughError {
         let len = self
             .0
             .len();
-        if PREFIX_PATTERNS
-            .iter()
-            .any(|p| {
-                self.0
-                    .eq_ignore_ascii_case(p.as_str())
-            })
-        {
-            return write!(f, "SIP passthrough variable ({len} bytes): no header name");
+        match split_prefix(&self.0) {
+            Some((_, "")) => write!(f, "SIP passthrough variable ({len} bytes): no header name"),
+            Some(_) => write!(
+                f,
+                "SIP passthrough variable ({len} bytes): the header name contains CR, LF or NUL"
+            ),
+            None => write!(
+                f,
+                "not a SIP passthrough variable ({len} bytes): no recognised sip_*_ prefix"
+            ),
         }
-        write!(
-            f,
-            "not a SIP passthrough variable ({len} bytes): no recognised sip_*_ prefix"
-        )
     }
 }
 
@@ -203,6 +201,21 @@ const PREFIX_PATTERNS: &[SipHeaderPrefix] = &[
     SipHeaderPrefix::Invite,
     SipHeaderPrefix::Request,
 ];
+
+/// The prefix opening `s` in any case, and the text after it.
+fn split_prefix(s: &str) -> Option<(SipHeaderPrefix, &str)> {
+    PREFIX_PATTERNS
+        .iter()
+        .find_map(|&prefix| {
+            let (head, suffix) = s.split_at_checked(
+                prefix
+                    .as_str()
+                    .len(),
+            )?;
+            head.eq_ignore_ascii_case(prefix.as_str())
+                .then_some((prefix, suffix))
+        })
+}
 
 /// Canonical header name for a wire suffix, reversing the `Invite` prefix's
 /// lowercase-and-underscore spelling.
@@ -274,7 +287,8 @@ impl SipPassthroughHeader {
 
     /// Create from a prefix and an arbitrary header name.
     ///
-    /// Returns `Err` if the name contains `\n` or `\r` (wire injection risk).
+    /// Returns `Err` if the name is empty or contains `\n`, `\r` or a NUL (wire injection risk),
+    /// as parsing a variable name does.
     pub fn new_raw(
         prefix: SipHeaderPrefix,
         name: impl Into<String>,
@@ -438,31 +452,19 @@ impl std::str::FromStr for SipPassthroughHeader {
     type Err = ParseSipPassthroughError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        for &prefix in PREFIX_PATTERNS {
-            let pfx = prefix.as_str();
-            if !s
-                .get(..pfx.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(pfx))
-            {
-                continue;
-            }
-            let suffix = &s[pfx.len()..];
-            if suffix.is_empty() {
-                return Err(ParseSipPassthroughError(s.to_string()));
-            }
-            let canonical = canonical_from_suffix(prefix, suffix);
-            let wire = match prefix {
-                SipHeaderPrefix::Invite => build_wire(prefix, &canonical),
-                _ => format!("{pfx}{suffix}"),
-            };
-            return Ok(Self {
-                prefix,
-                canonical_name: canonical,
-                wire,
-            });
-        }
-
-        Err(ParseSipPassthroughError(s.to_string()))
+        let refused = || ParseSipPassthroughError(s.to_string());
+        let (prefix, suffix) = split_prefix(s).ok_or_else(refused)?;
+        validate_header_name(suffix).map_err(|_| refused())?;
+        let canonical = canonical_from_suffix(prefix, suffix);
+        let wire = match prefix {
+            SipHeaderPrefix::Invite => build_wire(prefix, &canonical),
+            _ => format!("{prefix}{suffix}"),
+        };
+        Ok(Self {
+            prefix,
+            canonical_name: canonical,
+            wire,
+        })
     }
 }
 
