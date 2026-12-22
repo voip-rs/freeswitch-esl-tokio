@@ -112,6 +112,7 @@ pub enum CauseReading {
 pub enum LegWarning {
     /// The pair has no `=`, or nothing after it, so nothing is installed. `Display` names it by
     /// its length, since the tail of a value cut at an unescaped separator reads as one.
+    #[non_exhaustive]
     PairIgnored {
         /// Index among the leg's blocks.
         block: usize,
@@ -119,6 +120,7 @@ pub enum LegWarning {
         key: String,
     },
     /// The value is empty, which deletes every earlier value of the key.
+    #[non_exhaustive]
     PairCleared {
         /// Index among the leg's blocks.
         block: usize,
@@ -127,6 +129,7 @@ pub enum LegWarning {
     },
     /// The value holds `${`, which the switch refuses unless `origination_nested_vars=true`
     /// appears in the leg's thread or a `<>` block ahead of an enterprise split sets it true.
+    #[non_exhaustive]
     NestedVarsRefused {
         /// Index among the leg's blocks.
         block: usize,
@@ -135,18 +138,21 @@ pub enum LegWarning {
     },
     /// The block's `^^` separator is not ASCII. The switch splits on its first
     /// byte, which no typed name can carry, so the block contributes no pairs.
+    #[non_exhaustive]
     BlockSeparatorUnreadable {
         /// Index among the leg's blocks.
         block: usize,
     },
     /// Parsing the block writes into the leg's text after it, as a block of `^^` alone does. The
     /// endpoint is read from the rewritten text, so a render of the leg reads differently.
+    #[non_exhaustive]
     BlockRewritesFollowingText {
         /// Index among the leg's blocks.
         block: usize,
     },
     /// A pair opens a `^^` head naming a non-ASCII separator, which the switch splits on its
     /// first byte; what it installs, if anything, no string carries.
+    #[non_exhaustive]
     PairUnreadable {
         /// Index among the leg's blocks.
         block: usize,
@@ -164,18 +170,21 @@ pub enum ListWarning {
     CarrierExpands,
     /// A list or thread block's `^^` separator is not ASCII. The switch splits on
     /// its first byte, which no typed name can carry, so the block contributes no pairs.
+    #[non_exhaustive]
     BlockSeparatorUnreadable {
         /// Index among the list's blocks and then each thread's, in reading order.
         block: usize,
     },
     /// Parsing a list or thread block writes into the text after it, as a block of `^^` alone
     /// does. What follows is read from the rewritten text, so a render of the list reads differently.
+    #[non_exhaustive]
     BlockRewritesFollowingText {
         /// Index among the list's blocks and then each thread's, in reading order.
         block: usize,
     },
     /// A split stopped at the switch's `MAX_PEERS` with text left: its last thread, group or leg
     /// keeps the rest, separators included, and nothing past it is dialled.
+    #[non_exhaustive]
     LegsPastLimit {
         /// Index among [`FlattenedDialString::threads`] of the thread whose groups or legs were
         /// split, `None` for the `:_:` split.
@@ -200,6 +209,7 @@ pub enum FlattenedDialStringError {
     /// [`DialStringTarget::argv_separator`].
     ArgvSplit,
     /// A block never closes, which aborts the whole originate.
+    #[non_exhaustive]
     UnclosedBlock {
         /// Index of the leg in reading order.
         leg: usize,

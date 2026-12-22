@@ -24,6 +24,7 @@ pub enum OriginateError {
     /// nowhere to keep it, such as `error/`. Carries that type's name.
     VariablesNotSupported(&'static str),
     /// The timeout argument is not a whole number of seconds.
+    #[non_exhaustive]
     InvalidTimeout {
         /// The rejected token.
         value: String,
@@ -31,6 +32,7 @@ pub enum OriginateError {
         source: ParseIntError,
     },
     /// An `error/` endpoint named a cause this crate does not know.
+    #[non_exhaustive]
     UnknownHangupCause {
         /// The rejected token.
         value: String,
@@ -38,6 +40,7 @@ pub enum OriginateError {
         source: ParseHangupCauseError,
     },
     /// A `group_call` expression carried an unknown order suffix.
+    #[non_exhaustive]
     UnknownGroupCallOrder {
         /// The rejected token.
         value: String,
@@ -58,6 +61,7 @@ pub enum OriginateError {
     /// An `&name(args)` application whose name carries a parenthesis or whose arguments carry
     /// `)`, where `originate` ends the arguments. [`Originate::inline`](super::Originate::inline)
     /// delivers such arguments.
+    #[non_exhaustive]
     ParenthesisInApplication {
         /// The application name.
         application: String,
@@ -66,6 +70,7 @@ pub enum OriginateError {
     /// extension.
     InlineApplicationsWithDialplan,
     /// An endpoint field the switch reads as something else, whatever the escaping.
+    #[non_exhaustive]
     UndeliverableEndpointField {
         /// The endpoint type.
         endpoint: &'static str,
@@ -76,18 +81,21 @@ pub enum OriginateError {
     },
     /// A `[` in one leg's endpoint text closes in a later leg of the same group, so the switch
     /// merges the legs between or rewrites a later leg's block. Names the group.
+    #[non_exhaustive]
     BracketSpansLegs {
         /// Index of the group.
         group: usize,
     },
     /// A `sofia_contact` or `group_call` expression at the API carrier, where nothing expands it:
     /// the switch dials the text as an unknown endpoint.
+    #[non_exhaustive]
     UnexpandedExpression {
         /// The endpoint type.
         endpoint: &'static str,
     },
     /// An [`ExecuteOn`](crate::commands::ExecuteOn) name or argument the application does not
     /// receive as written.
+    #[non_exhaustive]
     UndeliverableExecuteOn {
         /// The part of the value.
         part: &'static str,
@@ -96,6 +104,7 @@ pub enum OriginateError {
     },
     /// More legs in a group, or more groups, than the switch splits off: the last keeps the rest
     /// of the text, separators included, and nothing past it is dialled.
+    #[non_exhaustive]
     TooManyLegs {
         /// Index of the group, or `None` when the groups are too many.
         group: Option<usize>,
@@ -103,6 +112,7 @@ pub enum OriginateError {
         max: usize,
     },
     /// A channel variable a block cannot carry as written.
+    #[non_exhaustive]
     UndeliverableVariable {
         /// Position of the pair in its block.
         index: usize,
@@ -112,6 +122,7 @@ pub enum OriginateError {
     /// A `[]` block heading a bridge dial string, which the switch reads as the first leg's.
     ChannelScopeGlobalVariables,
     /// A bridge group with no legs, which renders as an empty field between `|`.
+    #[non_exhaustive]
     EmptyBridgeGroup {
         /// Index of the group.
         group: usize,
@@ -120,6 +131,7 @@ pub enum OriginateError {
     NoBridgeLegs,
     /// A timeout of zero, which `switch_ivr_originate` replaces with its 60 s default, or past
     /// `i32::MAX` seconds, where the `atoi` in `originate_function` is undefined.
+    #[non_exhaustive]
     TimeoutOutOfRange {
         /// The timeout in whole seconds.
         seconds: u64,
@@ -127,6 +139,7 @@ pub enum OriginateError {
     /// A `{}` or `<>` block on a bridge's leg, where the switch reads only `[]`: ahead of the
     /// first leg it spreads to every one, and on a later leg it is endpoint text. A flat
     /// `variables:` map in a config loads as `{}`.
+    #[non_exhaustive]
     LegBlockNotChannelScope {
         /// Index of the group.
         group: usize,
@@ -134,6 +147,7 @@ pub enum OriginateError {
         leg: usize,
     },
     /// An application the switch does not run as written.
+    #[non_exhaustive]
     UndeliverableApplication {
         /// Its position in the inline action list, 0 for an `&name(args)` target.
         index: usize,
@@ -142,12 +156,16 @@ pub enum OriginateError {
     },
     /// More inline applications than the switch splits off: the last keeps the rest of the list
     /// as its arguments.
+    #[non_exhaustive]
     TooManyInlineApplications {
         /// How many the list holds.
         count: usize,
         /// The most the switch splits off.
         max: usize,
     },
+    /// A `^^` separator [`Variables::with_separator`](crate::commands::Variables::with_separator)
+    /// refuses for the block's scope. Carries it.
+    InvalidBlockSeparator(char),
 }
 
 impl std::fmt::Display for OriginateError {
@@ -257,6 +275,9 @@ impl std::fmt::Display for OriginateError {
                 "{count} inline applications, more than the {max} the switch splits off; it \
                  reads the rest as the last one's arguments"
             ),
+            Self::InvalidBlockSeparator(sep) => {
+                write!(f, "{sep:?} cannot separate the pairs of a variable block")
+            }
         }
     }
 }
@@ -291,7 +312,8 @@ impl std::error::Error for OriginateError {
             | Self::TimeoutOutOfRange { .. }
             | Self::LegBlockNotChannelScope { .. }
             | Self::UndeliverableApplication { .. }
-            | Self::TooManyInlineApplications { .. } => None,
+            | Self::TooManyInlineApplications { .. }
+            | Self::InvalidBlockSeparator(_) => None,
         }
     }
 }

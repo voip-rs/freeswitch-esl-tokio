@@ -40,9 +40,7 @@ pub(crate) fn check_separator(sep: char, vars_type: VariablesType) -> Result<(),
         || matches!(sep, '=' | '^' | '$' | '{')
         || (sep == '|' && vars_type == VariablesType::Channel)
     {
-        return Err(OriginateError::ParseError(format!(
-            "invalid ^^ separator: '{sep}'"
-        )));
+        return Err(OriginateError::InvalidBlockSeparator(sep));
     }
     Ok(())
 }

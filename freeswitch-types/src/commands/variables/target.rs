@@ -134,16 +134,19 @@ pub enum UnvouchedVersion {
     /// A development build, whose version stays the same across commits.
     Dev {
         /// The version refused.
+    #[non_exhaustive]
         version: FreeswitchVersion,
     },
     /// A release newer than the vouched range.
     NewerThanVouched {
         /// The version refused.
+    #[non_exhaustive]
         version: FreeswitchVersion,
     },
     /// A release older than the vouched range.
     OlderThanVouched {
         /// The version refused.
+    #[non_exhaustive]
         version: FreeswitchVersion,
     },
 }

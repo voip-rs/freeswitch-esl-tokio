@@ -16,6 +16,7 @@ pub enum EslArrayError {
     /// Input did not start with the `ARRAY::` prefix.
     MissingPrefix,
     /// Item count exceeds [`MAX_ARRAY_ITEMS`].
+    #[non_exhaustive]
     TooManyItems {
         /// Actual number of items found.
         count: usize,
@@ -24,6 +25,7 @@ pub enum EslArrayError {
     },
     /// An item holds the [`EslArray::SEPARATOR`], which the switch splits on
     /// with no escape (`switch_separate_string_string`).
+    #[non_exhaustive]
     SeparatorInItem {
         /// Position of the item in the array.
         index: usize,

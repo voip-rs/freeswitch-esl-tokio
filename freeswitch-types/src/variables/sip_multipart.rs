@@ -19,6 +19,7 @@ pub enum MultipartBodyError {
     /// The `ARRAY::` wrapper could not be parsed.
     Array(EslArrayError),
     /// An entry had no `:` between its MIME type and its body.
+    #[non_exhaustive]
     MissingSeparator {
         /// Zero-based position of the entry, 0 for one on its own.
         index: usize,

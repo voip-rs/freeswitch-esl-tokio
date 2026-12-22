@@ -97,11 +97,10 @@ fn chosen_separator_leaves_commas_alone() {
 fn separator_that_cannot_delimit_the_block_is_refused() {
     let vars = Variables::new(VariablesType::Channel);
     for sep in ['[', ']', '=', '^', 'é', '§'] {
-        assert!(
+        assert_eq!(
             vars.clone()
-                .with_separator(sep)
-                .is_err(),
-            "accepted {sep:?}"
+                .with_separator(sep),
+            Err(OriginateError::InvalidBlockSeparator(sep))
         );
     }
 }
