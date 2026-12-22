@@ -166,10 +166,10 @@ pub use freeswitch_types::{
 // Re-export domain types from freeswitch-types
 pub use freeswitch_types::{
     case_alias_key, channel_driver, normalize_header_key, variable_key, AnswerState, Application,
-    BlockParse, BridgeDialString, CallDirection, CallState, CarriedHeader, ChannelState,
-    ChannelTimetable, ChannelVariable, CoreMediaVariable, DialString, DialStringCarrier,
-    DialStringTarget, DialplanType, Endpoint, EndpointFieldFault, EslArray, EslArrayError,
-    EslEvent, EslEventPriority, EslEventType, EslHeaders, EventFormat, EventHeader,
+    ApplicationFault, BlockParse, BridgeDialString, CallDirection, CallState, CarriedHeader,
+    ChannelState, ChannelTimetable, ChannelVariable, CoreMediaVariable, DialString,
+    DialStringCarrier, DialStringTarget, DialplanType, Endpoint, EndpointFieldFault, EslArray,
+    EslArrayError, EslEvent, EslEventPriority, EslEventType, EslHeaders, EventFormat, EventHeader,
     EventHeaderName, EventSubscription, EventSubscriptionError, ExecuteOn, ExecuteOnFault,
     FilterHeaderFault, FreeswitchVersion, GatewayPingStatus, GatewayRegState, GroupCallOrder,
     HangupCause, HangupCauseValue, HeaderLookup, InvalidArgvSeparator, InvalidHeaderNameError,

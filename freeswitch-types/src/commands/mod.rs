@@ -42,8 +42,8 @@ pub use flattened::{
     FlattenedLeg, FlattenedThread, LegTarget, LegWarning, ListWarning, UnparsedLeg,
 };
 pub use originate::{
-    Application, DialplanType, Endpoint, Originate, OriginateError, OriginateTarget,
-    ParseDialplanTypeError, Variables, VariablesType,
+    Application, ApplicationFault, DialplanType, Endpoint, Originate, OriginateError,
+    OriginateTarget, ParseDialplanTypeError, Variables, VariablesType,
 };
 pub use transfer::{check_transfer_arguments, TransferArgumentError, TransferField};
 pub use variables::{

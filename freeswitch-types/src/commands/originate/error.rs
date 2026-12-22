@@ -5,6 +5,7 @@ use std::num::ParseIntError;
 use crate::channel::ParseHangupCauseError;
 use crate::commands::endpoint::{EndpointFieldFault, ParseGroupCallOrderError};
 use crate::commands::execute_on::ExecuteOnFault;
+use crate::commands::originate::ApplicationFault;
 use crate::commands::variables::{InvalidArgvSeparator, UndeliverableVariable};
 
 /// Errors from originate command parsing or construction.
@@ -132,6 +133,21 @@ pub enum OriginateError {
         /// Index of the leg in its group.
         leg: usize,
     },
+    /// An application the switch does not run as written.
+    UndeliverableApplication {
+        /// Its position in the inline action list, 0 for an `&name(args)` target.
+        index: usize,
+        /// What the switch does with it.
+        fault: ApplicationFault,
+    },
+    /// More inline applications than the switch splits off: the last keeps the rest of the list
+    /// as its arguments.
+    TooManyInlineApplications {
+        /// How many the list holds.
+        count: usize,
+        /// The most the switch splits off.
+        max: usize,
+    },
 }
 
 impl std::fmt::Display for OriginateError {
@@ -233,6 +249,14 @@ impl std::fmt::Display for OriginateError {
                 "leg {leg} of bridge group {group} carries a {{}} or <> variable block, which the \
                  switch does not read as that leg's; write it with `scope: channel`"
             ),
+            Self::UndeliverableApplication { index, fault } => {
+                write!(f, "application {index} of the originate target {fault}")
+            }
+            Self::TooManyInlineApplications { count, max } => write!(
+                f,
+                "{count} inline applications, more than the {max} the switch splits off; it \
+                 reads the rest as the last one's arguments"
+            ),
         }
     }
 }
@@ -265,7 +289,9 @@ impl std::error::Error for OriginateError {
             | Self::EmptyBridgeGroup { .. }
             | Self::NoBridgeLegs
             | Self::TimeoutOutOfRange { .. }
-            | Self::LegBlockNotChannelScope { .. } => None,
+            | Self::LegBlockNotChannelScope { .. }
+            | Self::UndeliverableApplication { .. }
+            | Self::TooManyInlineApplications { .. } => None,
         }
     }
 }

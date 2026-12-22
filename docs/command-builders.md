@@ -163,7 +163,7 @@ variable scoping documentation.
 
 - `Extension(String)` — route through the dialplan engine (e.g. `1000`)
 - `Application(Application)` — single XML-format app (e.g. `&park()`)
-- `InlineApplications(Vec<Application>)` — one or more inline apps (e.g. `park,hangup:NORMAL_CLEARING`)
+- `InlineApplications(Vec<Application>)` — one or more inline apps (e.g. `park,hangup:NORMAL_CLEARING`); what no escaping delivers is refused ([inline action list](dial-string-format.md#the-inline-action-list-is-a-third-carrier))
 
 **Originate** — full command: `originate {endpoint} {target} [dialplan] [context] [cid_name] [cid_num] [timeout]`
 

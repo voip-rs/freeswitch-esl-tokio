@@ -4,7 +4,9 @@
 use super::inline_hunt::{
     check_inline_delimiter, split_inline_actions, split_inline_prefix, DEFAULT_INLINE_DELIMITER,
 };
-use crate::commands::originate::{Application, DialplanType, OriginateError, OriginateTarget};
+use crate::commands::originate::{
+    Application, ApplicationFault, DialplanType, OriginateError, OriginateTarget,
+};
 
 #[cfg(all(test, freeswitch_oracle))]
 pub(crate) mod c_oracle;
@@ -23,6 +25,28 @@ pub(crate) fn reads_as_application(target: &str) -> bool {
     target
         .strip_prefix('&')
         .is_some_and(|rest| !rest.is_empty())
+}
+
+/// Reject an application no module registers for want of a name, or that
+/// `switch_caller_extension_add_application` leaves out over a `\'` in its data.
+pub(crate) fn check_application_data(
+    index: usize,
+    app: &Application,
+) -> Result<(), OriginateError> {
+    let fault = if app
+        .name()
+        .is_empty()
+    {
+        ApplicationFault::EmptyName
+    } else if app
+        .args()
+        .is_some_and(|args| args.contains(r"\'"))
+    {
+        ApplicationFault::EscapedQuoteInArguments
+    } else {
+        return Ok(());
+    };
+    Err(OriginateError::UndeliverableApplication { index, fault })
 }
 
 /// Reject a target `originate_function` reads as something else: it runs any target opening `&`
@@ -46,6 +70,7 @@ pub(crate) fn check_target_readable(target: &OriginateTarget) -> Result<(), Orig
                     .to_string(),
             })
         }
+        OriginateTarget::Application(app) => check_application_data(0, app),
         _ => Ok(()),
     }
 }

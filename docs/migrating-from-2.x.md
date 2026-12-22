@@ -18,7 +18,7 @@ Several mutators that returned `()` in 2.x now return a `Result`: `Variables::in
 
 ## Load deployed config before rolling out
 
-Config load refuses values 2.x loaded and then rendered into something the switch misread or dropped: a filter header with a space or named `add`/`delete`, an empty filter value, a `[]` block heading a bridge, a leg of a bridge whose `variables:` are not `scope: channel`, an empty array or an item carrying `|:`, a bridge with no groups, a `sofia_contact` or `group_call` endpoint in an originate. The refusal arrives at startup on the production box, so load every deployed config with the 3.0 types first.
+Config load refuses values 2.x loaded and then rendered into something the switch misread or dropped: a filter header with a space or named `add`/`delete`, an empty filter value, a `[]` block heading a bridge, a leg of a bridge whose `variables:` are not `scope: channel`, an empty array or an item carrying `|:`, a bridge with no groups, a `sofia_contact` or `group_call` endpoint in an originate, an application of an originate whose arguments carry `\'`. The refusal arrives at startup on the production box, so load every deployed config with the 3.0 types first.
 
 ## SIP headers through your own sip-header
 
@@ -134,6 +134,7 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | `Originate::extension(ep, ext)`, `Originate::application(ep, app)` return `Originate` | return `Result<Originate, OriginateError>` |
 | `with_context`, `with_cid_name`, `with_cid_num`, `with_timeout` (2.x `context`, `cid_name`, `cid_num`, `timeout`) return `Originate` | return `Result<Originate, OriginateError>`; the `without_*` builders stay infallible. `with_timeout` refuses zero, which the switch replaces with its 60 s default, and more than `i32::MAX` seconds, past which its `atoi` is undefined, with `OriginateError::TimeoutOutOfRange`, as parse and config load do; a non-zero timeout under a second, which rendered 0 and so meant 60 s, is sent as 1 |
 | the constructors and builders accept what config load refuses | refuse it with the same `OriginateError`: `undef` in any case as the target, context or caller id (`UndefPositional`), an extension opening `&` and more (`ExtensionReadsAsApplication`), an `&name(args)` application whose name carries a parenthesis or whose arguments carry `)` (`ParenthesisInApplication`; `Application::new` still accepts it for `Originate::inline`), an extension under `inline` or inline applications under another dialplan, and a `SofiaContact` or `GroupCall` endpoint (`UnexpandedExpression`) |
+| `Originate::inline`, `inline_with_delimiter`, `Originate::application`, parse and config load accept any application | refuse one the switch leaves out or runs as another, as `OriginateError::UndeliverableApplication { index, fault }`: an empty name; arguments carrying `\'`, over which the switch skips the application with only a warning in its log; and in an inline list, a name carrying `:` or opening with a space, and a first name that makes the list open with `&`, `^^` or `m:<delimiter>:`. More than 128 inline applications are `TooManyInlineApplications { count, max }`: the switch reads the rest as the last one's arguments |
 
 ## Events and headers
 

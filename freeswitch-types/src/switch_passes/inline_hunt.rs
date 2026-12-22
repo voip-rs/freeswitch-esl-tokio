@@ -2,9 +2,10 @@
 //! render that escapes each action for it.
 
 use super::api_argument::{breaks_a_split, write_escaped};
-use super::separate::separate;
+use super::originate_function::{check_application_data, reads_as_application};
+use super::separate::{argument_head, separate, Head};
 use super::{trace, untrace};
-use crate::commands::originate::{Application, DialplanType, OriginateError};
+use crate::commands::originate::{Application, ApplicationFault, DialplanType, OriginateError};
 
 #[cfg(all(test, freeswitch_oracle))]
 mod c_oracle;
@@ -45,6 +46,52 @@ pub(crate) fn split_inline_actions(s: &str, delimiter: char) -> Vec<String> {
         .iter()
         .map(|token| untrace(&token.text))
         .collect()
+}
+
+/// Reject an action list the hunt runs as another, `target` being the text
+/// [`render_inline`] gives it under `delimiter`'s `m:` head, or none.
+pub(crate) fn check_inline_applications(
+    apps: &[Application],
+    target: &str,
+    delimiter: Option<char>,
+) -> Result<(), OriginateError> {
+    if apps.len() > INLINE_ACTIONS {
+        return Err(OriginateError::TooManyInlineApplications {
+            count: apps.len(),
+            max: INLINE_ACTIONS,
+        });
+    }
+    for (index, app) in apps
+        .iter()
+        .enumerate()
+    {
+        check_application_data(index, app)?;
+        let fault = if app
+            .name()
+            .contains(':')
+        {
+            ApplicationFault::ColonInName
+        } else if app
+            .name()
+            .starts_with(' ')
+        {
+            ApplicationFault::SpaceOpensName
+        } else {
+            continue;
+        };
+        return Err(OriginateError::UndeliverableApplication { index, fault });
+    }
+    let (head, list) = split_inline_prefix(target);
+    let misread = reads_as_application(target)
+        || head != delimiter
+        || argument_head(&trace(list)) != Head::Absent;
+    match misread {
+        true => Err(OriginateError::UndeliverableApplication {
+            index: 0,
+            fault: ApplicationFault::ReadsAsListHead,
+        }),
+        false => Ok(()),
+    }
 }
 
 /// Render `apps` as one inline action list, each action escaped once for the split

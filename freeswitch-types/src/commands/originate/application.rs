@@ -203,6 +203,42 @@ impl Application {
     }
 }
 
+/// Why the switch does not run an [`Application`] of an originate target as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ApplicationFault {
+    /// The name is empty, which no module registers.
+    EmptyName,
+    /// An inline action's name carries `:`, where the switch starts its arguments.
+    ColonInName,
+    /// An inline action's name opens with a space, which the switch skips.
+    SpaceOpensName,
+    /// The first inline action makes the list open with what the switch reads as syntax: `&`,
+    /// which runs one application, or a `^^` or `m:<delimiter>:` head, which names a separator.
+    ReadsAsListHead,
+    /// The arguments carry `\'`, over which the switch leaves the application out.
+    EscapedQuoteInArguments,
+}
+
+impl fmt::Display for ApplicationFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::EmptyName => "has an empty name",
+            Self::ColonInName => {
+                "has a name carrying ':', where the switch starts an action's arguments"
+            }
+            Self::SpaceOpensName => "has a name opening with a space, which the switch skips",
+            Self::ReadsAsListHead => {
+                "opens the action list with '&', '^^' or 'm:<delimiter>:', which the switch \
+                 reads as syntax"
+            }
+            Self::EscapedQuoteInArguments => {
+                "has arguments carrying \\', over which the switch leaves the application out"
+            }
+        })
+    }
+}
+
 /// The target of an originate command: either a dialplan extension or
 /// application(s) to execute directly.
 ///

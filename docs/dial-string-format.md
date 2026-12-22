@@ -508,6 +508,18 @@ for the hunt and again for the line, `\\\'` on the blank split, every quote
 arrives: `x'a'y z` and a `cond` over quoted operands were measured intact, and
 that is what `Originate::inline` writes.
 
+**What no escaping delivers.** The hunt keeps 128 actions, the last holding the
+rest of the list as its data. It splits an action into application and data at
+its first `:`, after the cleanup that would have read an escape, then skips
+spaces ahead of the application's name. `switch_caller_extension_add_application`
+leaves out an application whose data holds `\'`, with a warning in the switch's
+log and the rest of the list run as if it had not been written (measured on both
+trees); an `&name(args)` target goes through it too, and leaves the channel
+nothing to run. A list opening with `&` and more is an application target to
+`originate`, one opening `^^` names the hunt's separator, and one opening with a
+one-letter `m` action can read as the `m:<delim>:` prefix. `Originate` refuses
+each of these.
+
 ### `^^X` block separator
 
 Placed **immediately after the opening bracket**, `^^` and a replacement

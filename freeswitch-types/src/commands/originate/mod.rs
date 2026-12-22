@@ -9,7 +9,8 @@ use crate::switch_passes::api_argument::{
     originate_quote, split_line, write_escaped, STRIPPED_WHITESPACE,
 };
 use crate::switch_passes::inline_hunt::{
-    check_inline_delimiter, render_inline, split_inline_prefix, DEFAULT_INLINE_DELIMITER,
+    check_inline_applications, check_inline_delimiter, render_inline, split_inline_prefix,
+    DEFAULT_INLINE_DELIMITER,
 };
 use crate::switch_passes::originate_function::{
     check_target_readable, parse_originate_target, Slots, UNDEF,
@@ -20,7 +21,9 @@ mod error;
 #[cfg(feature = "serde")]
 mod serde_support;
 
-pub use application::{Application, DialplanType, OriginateTarget, ParseDialplanTypeError};
+pub use application::{
+    Application, ApplicationFault, DialplanType, OriginateTarget, ParseDialplanTypeError,
+};
 pub use error::OriginateError;
 
 pub use super::variables::{Variables, VariablesType};
@@ -41,6 +44,7 @@ pub use super::endpoint::Endpoint;
 /// - `undef` in any case as the target, context or caller id, which the switch reads as absent;
 /// - an extension opening `&` and more, which runs as an application, and an `&name(args)`
 ///   application whose name carries a parenthesis or whose arguments carry `)`;
+/// - an application the switch leaves out or runs under another name ([`ApplicationFault`]);
 /// - an extension under the `inline` dialplan, and inline applications under any other;
 /// - a [`SofiaContact`](super::endpoint::SofiaContact) or
 ///   [`GroupCall`](super::endpoint::GroupCall) endpoint, which `originate` never expands
@@ -126,7 +130,8 @@ impl Originate {
     /// Each action is escaped for the hunt's split and again for the line's, so quotes,
     /// backslashes and edge spaces in an argument arrive as written.
     ///
-    /// Returns `Err` if the iterator yields no applications, or a single one named `undef`.
+    /// Returns `Err` if the iterator yields no applications, more than the switch splits off, a
+    /// single one named `undef`, or one with an [`ApplicationFault`].
     pub fn inline(
         endpoint: Endpoint,
         apps: impl IntoIterator<Item = Application>,
@@ -145,7 +150,7 @@ impl Originate {
     /// diffed. Occurrences inside an argument are escaped either way, so the
     /// choice never has to depend on the data.
     ///
-    /// Returns `Err` if the iterator yields no applications, or if `delimiter`
+    /// Returns `Err` for what [`inline`](Self::inline) refuses, or if `delimiter`
     /// cannot separate a list: `:`, where the hunt splits an application from its
     /// data, and what [`DialStringTarget::with_argv_separator`] refuses for the
     /// switch's reasons, since the hunt's split is the same one: space, controls,
@@ -162,10 +167,9 @@ impl Originate {
             // The comma needs no prefix, so asking for it is asking for the default.
             inline_delimiter: (delimiter != ',').then_some(delimiter),
             ..Self::unchecked(endpoint, OriginateTarget::InlineApplications(apps))
-        }
-        .checked()?;
+        };
         check_inline_delimiter(delimiter)?;
-        Ok(originate)
+        originate.checked()
     }
 
     /// The separator this command renders its inline action list with, or
@@ -355,11 +359,12 @@ impl Originate {
                 return Err(OriginateError::UndefPositional(field));
             }
         }
-        if self
-            .target_text()
-            .eq_ignore_ascii_case(UNDEF)
-        {
+        let target = self.target_text();
+        if target.eq_ignore_ascii_case(UNDEF) {
             return Err(OriginateError::UndefPositional("target"));
+        }
+        if let OriginateTarget::InlineApplications(apps) = &self.target {
+            check_inline_applications(apps, &target, self.inline_delimiter)?;
         }
         // Zero is the switch's 60 s default, and atoi past an int is undefined.
         if let Some(seconds) = self
