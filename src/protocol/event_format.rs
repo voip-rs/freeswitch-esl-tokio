@@ -801,6 +801,29 @@ Channel-State: CS_INIT\n\
         assert_eq!(event.raw_body(), Some(json_body));
     }
 
+    /// The switch holds a stacked header as an array, whatever its length, and
+    /// writes it here as one; a plain event joins the items itself.
+    #[test]
+    fn json_event_array_reads_as_the_plain_event_does() {
+        let parser = EslParser::new();
+        let json = r#"{"Event-Name":"CUSTOM","X-One":["a@b"],"X-Two":["a","","b c"],"X-Joined":["a|:b","c"]}"#;
+        let msg = EslMessage::new(
+            MessageType::Event,
+            IndexMap::from([("Content-Type".to_string(), "text/event-json".to_string())]),
+            Some(json.to_string()),
+        );
+        let event = parser
+            .parse_event(msg, EventFormat::Json)
+            .unwrap();
+        for (name, value) in [
+            ("X-One", "a@b"),
+            ("X-Two", "ARRAY::a|:|:b c"),
+            ("X-Joined", "ARRAY::a|:b|:c"),
+        ] {
+            assert_eq!(event.header_str(name), Some(value), "{name}");
+        }
+    }
+
     #[test]
     fn json_event_non_object_body_is_error() {
         // A framed event whose body is well-formed JSON of the wrong shape is

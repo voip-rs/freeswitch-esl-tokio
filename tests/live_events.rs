@@ -1022,3 +1022,39 @@ async fn live_forwarding_an_event_with_a_body_keeps_the_stream_framed() {
         .expect("the command after the forward");
     assert_eq!(reply.body(), Some("still in step"));
 }
+
+/// The three formats serialize an array and a character needing an escape each
+/// in its own way; a caller reads the same event from any of them.
+#[tokio::test]
+#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
+async fn live_event_headers_read_alike_in_every_format() {
+    let (client, mut events, _permit) = connect().await;
+    let sent = [
+        (
+            "variable_sip_test_contact",
+            "sip:1000@example.com;x=\"<&>\"",
+        ),
+        ("variable_sip_test_stack", "<sip:a@example.com>"),
+        ("variable_sip_test_stack", ""),
+        ("variable_sip_test_stack", "héllo, wörld"),
+    ];
+    for format in [EventFormat::Plain, EventFormat::Json, EventFormat::Xml] {
+        let evt = custom_roundtrip_as(&client, &mut events, format, &sent).await;
+        assert_eq!(evt.event_type(), Some(EslEventType::Custom), "{format}");
+        assert_eq!(
+            evt.variable_str("sip_test_contact"),
+            Some(sent[0].1),
+            "{format}"
+        );
+        assert_eq!(
+            evt.variable_str("sip_test_stack"),
+            Some("ARRAY::<sip:a@example.com>|:|:héllo, wörld"),
+            "{format}"
+        );
+        assert!(
+            evt.lossy_values()
+                .is_empty(),
+            "{format}"
+        );
+    }
+}

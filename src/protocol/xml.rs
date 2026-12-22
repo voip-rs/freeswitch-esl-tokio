@@ -130,6 +130,9 @@ mod tests {
     use super::*;
     use crate::event::{EslEventType, EventFormat};
     use crate::headers::EventHeader;
+    use crate::protocol::MessageType;
+    use crate::HeaderLookup;
+    use indexmap::IndexMap;
 
     #[test]
     fn test_parse_event_xml_heartbeat() {
@@ -234,6 +237,73 @@ mod tests {
             event.variable_str("sip_h_Subject"),
             Some("Test <1> & Test <2>")
         );
+    }
+
+    fn parse_headers_xml(parser: &EslParser, headers: &str) -> EslResult<EslEvent> {
+        let message = EslMessage::new(
+            MessageType::Event,
+            IndexMap::from([("Content-Type".to_string(), "text/event-xml".to_string())]),
+            Some(format!(
+                "<event>\n<headers>\n{headers}\n</headers>\n<body>50%25 a%40b</body>\n</event>"
+            )),
+        );
+        parser.parse_event(message, EventFormat::Xml)
+    }
+
+    /// `switch_event_xmlize` URL-encodes each header value, and only those.
+    #[test]
+    fn xml_header_values_are_percent_decoded() {
+        let event = parse_headers_xml(
+            &EslParser::new(),
+            "<Event-Name>CHANNEL_CREATE</Event-Name>\n<Channel-Name>sofia/internal/1000%40example.com</Channel-Name>",
+        )
+        .unwrap();
+        assert_eq!(
+            event.channel_name(),
+            Some("sofia/internal/1000@example.com")
+        );
+        assert_eq!(event.body(), Some("50%25 a%40b"));
+        assert!(event
+            .lossy_values()
+            .is_empty());
+    }
+
+    #[test]
+    fn xml_header_values_that_are_not_utf8_are_reported() {
+        let headers =
+            "<Event-Name>CUSTOM</Event-Name>\n<x-name>ok</x-name>\n<x-name>Andr%E9</x-name>";
+        let event = parse_headers_xml(&EslParser::new(), headers).unwrap();
+        assert_eq!(event.header_str("x-name"), Some("ARRAY::ok|:Andr\u{FFFD}"));
+        let lossy: Vec<(&str, &str)> = event
+            .lossy_values()
+            .iter()
+            .map(|v| (v.key(), v.raw_value()))
+            .collect();
+        assert_eq!(lossy, [("x-name", "Andr%E9")]);
+
+        let strict = EslParser::new().with_strict_header_utf8(true);
+        assert!(matches!(
+            parse_headers_xml(&strict, headers),
+            Err(EslError::InvalidUtf8InHeader { .. })
+        ));
+    }
+
+    /// An array is written as a run of one element per item. A header the event
+    /// holds twice, as one fired with `sendevent` does `Event-Name`, is not one.
+    #[test]
+    fn xml_runs_of_one_element_are_an_array() {
+        let event = parse_headers_xml(
+            &EslParser::new(),
+            "<Event-Name>CUSTOM</Event-Name>\n\
+             <X-Stack>a%40b</X-Stack>\n<X-Stack></X-Stack>\n<X-Stack/>\n<X-Stack>c</X-Stack>\n\
+             <X-One>d</X-One>\n\
+             <Event-Name>CUSTOM</Event-Name>\n\
+             <X-One>e</X-One>",
+        )
+        .unwrap();
+        assert_eq!(event.event_type(), Some(EslEventType::Custom));
+        assert_eq!(event.header_str("X-Stack"), Some("ARRAY::a@b|:|:|:c"));
+        assert_eq!(event.header_str("X-One"), Some("e"));
     }
 
     #[test]
