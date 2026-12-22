@@ -98,6 +98,12 @@ pub enum EventSubscriptionError {
         /// How the switch would misread it.
         fault: FilterHeaderFault,
     },
+    /// A filter with an empty value, at which the switch deletes every filter on
+    /// the header instead.
+    EmptyFilterValue {
+        /// The filter's header.
+        header: String,
+    },
 }
 
 impl fmt::Display for EventSubscriptionError {
@@ -107,6 +113,7 @@ impl fmt::Display for EventSubscriptionError {
             Self::FilterHeader { header, fault } => {
                 return write!(f, "filter header {fault} ({} bytes)", header.len());
             }
+            Self::EmptyFilterValue { .. } => return f.write_str("filter value is empty"),
         };
         let class = match WireTokenFault::classify(token) {
             Some(WireTokenFault::Empty) => return f.write_str("event subscription token is empty"),
@@ -135,8 +142,8 @@ impl std::error::Error for EventSubscriptionError {}
 ///
 /// Builder methods validate inputs against ESL wire injection risks.
 /// Custom subclasses reject `\n`, `\r`, spaces, and empty strings.
-/// Filter headers and values reject `\n` and `\r`, and a filter header any
-/// [`FilterHeaderFault`].
+/// Filter headers and values reject `\n` and `\r`, a filter header any
+/// [`FilterHeaderFault`], and a filter value being empty.
 ///
 /// # Example
 ///
@@ -217,6 +224,15 @@ fn validate_filter_header(header: &str) -> Result<(), EventSubscriptionError> {
         }),
         None => Ok(()),
     }
+}
+
+fn validate_filter_value(header: &str, value: &str) -> Result<(), EventSubscriptionError> {
+    if value.is_empty() {
+        return Err(EventSubscriptionError::EmptyFilterValue {
+            header: header.to_string(),
+        });
+    }
+    validate_filter_field(value)
 }
 
 const CUSTOM_TOKEN: &str = "CUSTOM";
@@ -459,7 +475,7 @@ impl EventSubscription {
         value: impl Into<String>,
     ) -> Result<Self, EventSubscriptionError> {
         let v = value.into();
-        validate_filter_field(&v)?;
+        validate_filter_value(header.as_str(), &v)?;
         let mut s = self;
         s.filters
             .push((
@@ -473,8 +489,9 @@ impl EventSubscription {
 
     /// Add a filter with raw header and value strings.
     ///
-    /// Both are refused a line break or NUL, and the header any
-    /// [`FilterHeaderFault`]; config load runs the same check.
+    /// Both are refused a line break or NUL, the header any
+    /// [`FilterHeaderFault`], and the value being empty; config load runs the
+    /// same check.
     pub fn with_filter_raw(
         self,
         header: impl Into<String>,
@@ -483,7 +500,7 @@ impl EventSubscription {
         let h = header.into();
         let v = value.into();
         validate_filter_header(&h)?;
-        validate_filter_field(&v)?;
+        validate_filter_value(&h, &v)?;
         let mut s = self;
         s.filters
             .push((h, v));
@@ -609,7 +626,7 @@ mod event_subscription_serde {
             }
             for (h, v) in &raw.filters {
                 validate_filter_header(h)?;
-                validate_filter_field(v)?;
+                validate_filter_value(h, v)?;
             }
             Ok(EventSubscription {
                 format: raw.format,

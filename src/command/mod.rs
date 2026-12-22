@@ -90,6 +90,17 @@ fn refuse_filter_header(header: &str, fault: Option<FilterHeaderFault>) -> EslRe
     })
 }
 
+/// Refuse an empty filter value, at which the switch deletes every filter on
+/// the header, whether asked to add one or to delete one.
+fn refuse_empty_filter_value(value: &str) -> EslResult<()> {
+    if value.is_empty() {
+        return Err(EslError::MissingField {
+            field: "filter value",
+        });
+    }
+    Ok(())
+}
+
 /// Writes a command carrying a header block and an optional length-delimited
 /// body: `sendmsg` and `sendevent`.
 #[derive(Debug)]
@@ -270,7 +281,8 @@ pub enum EslCommand {
     Filter {
         /// Header name to filter on.
         header: String,
-        /// Required header value.
+        /// Required header value; an empty one is refused with
+        /// [`EslError::MissingField`].
         value: String,
     },
     /// Send message to channel.
@@ -337,7 +349,8 @@ pub enum EslCommand {
         /// with [`EslError::FilterDeleteAllHeader`]: send
         /// [`FilterDeleteAll`](Self::FilterDeleteAll).
         header: String,
-        /// Specific value to remove, or `None` for all values.
+        /// Specific value to remove, or `None` for all values; an empty one is
+        /// refused with [`EslError::MissingField`].
         value: Option<String>,
     },
     /// Redirect session events to ESL (outbound mode).
@@ -422,6 +435,7 @@ impl EslCommand {
             EslCommand::Filter { header, value } => {
                 validate_wire_text(header, "filter header")?;
                 validate_wire_text(value, "filter value")?;
+                refuse_empty_filter_value(value)?;
                 refuse_filter_header(header, FilterHeaderFault::of_filter(header))
             }
             EslCommand::SendMsg { uuid, .. } => match uuid {
@@ -457,7 +471,10 @@ impl EslCommand {
                     });
                 }
                 match value {
-                    Some(v) => validate_wire_text(v, "filter delete value"),
+                    Some(v) => {
+                        refuse_empty_filter_value(v)?;
+                        validate_wire_text(v, "filter delete value")
+                    }
                     None => Ok(()),
                 }
             }

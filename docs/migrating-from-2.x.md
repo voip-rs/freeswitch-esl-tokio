@@ -18,7 +18,7 @@ Several mutators that returned `()` in 2.x now return a `Result`: `Variables::in
 
 ## Load deployed config before rolling out
 
-Config load refuses values 2.x loaded and then rendered into something the switch misread or dropped: a filter header with a space or named `add`/`delete`, a `[]` block heading a bridge, an empty array or an item carrying `|:`, a bridge with no groups, a `sofia_contact` or `group_call` endpoint in an originate. The refusal arrives at startup on the production box, so load every deployed config with the 3.0 types first.
+Config load refuses values 2.x loaded and then rendered into something the switch misread or dropped: a filter header with a space or named `add`/`delete`, an empty filter value, a `[]` block heading a bridge, an empty array or an item carrying `|:`, a bridge with no groups, a `sofia_contact` or `group_call` endpoint in an originate. The refusal arrives at startup on the production box, so load every deployed config with the 3.0 types first.
 
 ## SIP headers through your own sip-header
 
@@ -200,6 +200,7 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | `EslClient::teardown_for_reexec()` returns `(RawFd, Vec<u8>)` | returns a `#[must_use]` `ReexecHandoff`; read `fd()` and `residual()`, and pass `handoff.residual()` to `adopt_stream` |
 | a line break or NUL in a caller-supplied command field refused as `EslError::ProtocolError`, which `is_connection_error()` reports as a dead session | `EslError::WireTerminatorInField { field }`, naming the field and never the value; `is_connection_error()` and `is_recoverable()` are both `false`, and nothing is sent |
 | `EslCommand::Filter` and `filter_raw` accept any header; `FilterDelete` and `filter_delete_raw` any header but `all` | refuse an empty header or one holding a space, which the switch would cut, and `Filter` also `add` or `delete` in any case, which it reads as a keyword: `EslError::UnsplittableFilterHeader { header, fault }` with a `FilterHeaderFault` |
+| an empty value in `EslCommand::Filter`, `filter`, `filter_raw`, `filter_delete(header, Some(""))`, an `EventSubscription` filter or its config was sent; the switch deleted every filter on the header and answered `+OK filter added` | refused: `EslError::MissingField { field: "filter value" }` from the commands, `EventSubscriptionError::EmptyFilterValue { header }` from the builders and at config load. `filter_delete(header, None)` is the way to delete them all |
 | `AppCommand::transfer*` return `EslCommand` | return `Result<EslCommand, TransferArgumentError>`; it converts into `EslError::TransferArgument` with `?` |
 | `AppCommand::transfer*` accept any extension and context | refuse one the switch's blank split would not read back as itself (a space, a `'`, an escaping `\`, a leading `^^X` on the extension, an empty field) with `TransferArgumentError::Unsplittable`, and an extension of `-bleg` or `-both` in any case, which transfers a leg instead, with `LegSelector` |
 | `EslError::Utf8Error(Utf8Error)`, never built by the crate, which reported a non-UTF-8 message envelope or truncated auth reply as `ProtocolError` with the decoder error dropped | `Utf8Error { context, source }`, built for those two; `e.source()` is the `std::str::Utf8Error`, and `is_connection_error()` is `true`, as it was for the `ProtocolError` |

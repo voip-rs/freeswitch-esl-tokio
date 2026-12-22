@@ -232,7 +232,8 @@ pub enum EslError {
     #[error("transfer argument refused")]
     TransferArgument(#[from] TransferArgumentError),
 
-    /// A command lacked a field it cannot be written without. Nothing was sent.
+    /// A command lacked, or was given empty, a field it cannot be written
+    /// without. Nothing was sent.
     #[error("{field} is missing")]
     MissingField {
         /// Which field.
