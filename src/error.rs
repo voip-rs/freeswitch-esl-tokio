@@ -730,6 +730,105 @@ mod tests {
         assert!(!err.is_recoverable());
     }
 
+    /// A reader loop `?`s any typed accessor, whichever parser refused.
+    #[test]
+    fn every_fallible_accessor_converts_with_question_mark() {
+        type Accessor = fn(&crate::EslEvent) -> EslResult<()>;
+        let cases: &[(&str, Accessor)] = &[
+            ("Channel-State", |e| {
+                e.channel_state()?;
+                Ok(())
+            }),
+            ("Channel-State-Number", |e| {
+                e.channel_state_number()?;
+                Ok(())
+            }),
+            ("Channel-State", |e| {
+                e.is_terminal_channel_state()?;
+                Ok(())
+            }),
+            ("Channel-Call-State", |e| {
+                e.call_state()?;
+                Ok(())
+            }),
+            ("Answer-State", |e| {
+                e.answer_state()?;
+                Ok(())
+            }),
+            ("Call-Direction", |e| {
+                e.call_direction()?;
+                Ok(())
+            }),
+            ("Presence-Call-Direction", |e| {
+                e.presence_call_direction()?;
+                Ok(())
+            }),
+            ("priority", |e| {
+                e.priority()?;
+                Ok(())
+            }),
+            ("Caller-Channel-Created-Time", |e| {
+                e.caller_timetable()?;
+                Ok(())
+            }),
+            ("Status", |e| {
+                e.sip_status_code()?;
+                Ok(())
+            }),
+            ("State", |e| {
+                e.gateway_reg_state()?;
+                Ok(())
+            }),
+            ("Ping-Status", |e| {
+                e.gateway_ping_status()?;
+                Ok(())
+            }),
+            ("Ping-Status", |e| {
+                e.sip_user_ping_status()?;
+                Ok(())
+            }),
+            ("Event-Subclass", |e| {
+                e.sofia_event_subclass()?;
+                Ok(())
+            }),
+            ("variable_loopback_leg", |e| {
+                e.loopback_leg()?;
+                Ok(())
+            }),
+            ("variable_read_result", |e| {
+                e.read_result()?;
+                Ok(())
+            }),
+            ("variable_sip_hangup_disposition", |e| {
+                e.sip_hangup_disposition()?;
+                Ok(())
+            }),
+            ("Event-Date-Timestamp", |e| {
+                e.event_date_timestamp()?;
+                Ok(())
+            }),
+            ("Event-Sequence", |e| {
+                e.event_sequence()?;
+                Ok(())
+            }),
+            ("DTMF-Duration", |e| {
+                e.dtmf_duration()?;
+                Ok(())
+            }),
+        ];
+        for (header, accessor) in cases {
+            let mut event = crate::EslEvent::new();
+            accessor(&event).expect("an absent header is not an error");
+            event.set_header(*header, "s3cr3t-Value");
+            let err = accessor(&event).expect_err(header);
+            assert!(matches!(err, EslError::HeaderParse(_)), "{header}: {err:?}");
+            let chain = err
+                .display_chain()
+                .to_string();
+            assert!(!chain.contains("s3cr3t"), "{header}: {chain}");
+        }
+    }
+
     #[test]
     fn access_denied_not_recoverable() {
         let err = EslError::AccessDenied {

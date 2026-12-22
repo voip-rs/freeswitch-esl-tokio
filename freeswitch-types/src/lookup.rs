@@ -687,6 +687,26 @@ mod tests {
                 ParseSipStatusCodeError("x".into()).into(),
                 "SipStatusCode(ParseSipStatusCodeError",
             ),
+            (
+                ParseReadResultError("x".into()).into(),
+                "ReadResult(ParseReadResultError",
+            ),
+            (
+                ParseSipHangupDispositionError("x".into()).into(),
+                "SipHangupDisposition(ParseSipHangupDispositionError",
+            ),
+            (
+                ParseSofiaEventSubclassError("x".into()).into(),
+                "SofiaEventSubclass(ParseSofiaEventSubclassError",
+            ),
+            (
+                ParseGatewayPingStatusError("x".into()).into(),
+                "GatewayPingStatus(ParseGatewayPingStatusError",
+            ),
+            (
+                ParseSipUserPingStatusError("x".into()).into(),
+                "SipUserPingStatus(ParseSipUserPingStatusError",
+            ),
         ];
         for (err, expected) in cases {
             assert!(
@@ -1306,9 +1326,6 @@ mod tests {
         ("sip_event", |s| s.sip_event()),
         ("gateway_name", |s| s.gateway_name()),
         ("channel_presence_id", |s| s.channel_presence_id()),
-        ("event_date_timestamp", |s| s.event_date_timestamp()),
-        ("event_sequence", |s| s.event_sequence()),
-        ("dtmf_duration", |s| s.dtmf_duration()),
         ("dtmf_source", |s| s.dtmf_source()),
     ];
 
@@ -1426,28 +1443,70 @@ mod tests {
         );
     }
 
+    /// The switch prints the first two as `uint64_t` and the duration as `%u`.
     #[test]
-    fn event_date_timestamp() {
-        let s = store_with(&[("Event-Date-Timestamp", "1700000001000000")]);
-        assert_eq!(s.event_date_timestamp(), Some("1700000001000000"));
+    fn numeric_headers_hold_everything_the_switch_prints() {
+        let s = store_with(&[
+            ("Event-Date-Timestamp", "18446744073709551615"),
+            ("Event-Sequence", "18446744073709551615"),
+            ("DTMF-Duration", "4294967295"),
+        ]);
+        assert_eq!(s.event_date_timestamp(), Ok(Some(u64::MAX)));
+        assert_eq!(s.event_sequence(), Ok(Some(u64::MAX)));
+        assert_eq!(s.dtmf_duration(), Ok(Some(u32::MAX)));
+
+        let absent = store_with(&[]);
+        assert_eq!(absent.event_date_timestamp(), Ok(None));
+        assert_eq!(absent.event_sequence(), Ok(None));
+        assert_eq!(absent.dtmf_duration(), Ok(None));
     }
 
     #[test]
-    fn event_sequence() {
-        let s = store_with(&[("Event-Sequence", "12345")]);
-        assert_eq!(s.event_sequence(), Some("12345"));
-    }
-
-    #[test]
-    fn dtmf_duration() {
-        let s = store_with(&[("DTMF-Duration", "2000")]);
-        assert_eq!(s.dtmf_duration(), Some("2000"));
+    fn an_unreadable_number_is_an_error_that_names_its_header() {
+        for raw in ["", "-1", "5551234567x", "18446744073709551616"] {
+            let s = store_with(&[
+                ("Event-Date-Timestamp", raw),
+                ("Event-Sequence", raw),
+                ("DTMF-Duration", raw),
+            ]);
+            let errors = [
+                s.event_date_timestamp()
+                    .unwrap_err(),
+                s.event_sequence()
+                    .unwrap_err(),
+                s.dtmf_duration()
+                    .unwrap_err(),
+            ];
+            let headers = [
+                EventHeader::EventDateTimestamp,
+                EventHeader::EventSequence,
+                EventHeader::DtmfDuration,
+            ];
+            for (err, header) in errors
+                .into_iter()
+                .zip(headers)
+            {
+                assert_eq!(
+                    (
+                        err.header,
+                        err.value
+                            .as_str()
+                    ),
+                    (header, raw)
+                );
+                let shown = err.to_string();
+                assert!(shown.contains(header.as_str()), "{shown}");
+                assert!(raw.is_empty() || !shown.contains(raw), "{shown}");
+                let union = ParseHeaderError::from(err.clone());
+                assert_eq!(union, ParseHeaderError::Number(err));
+            }
+        }
     }
 
     #[test]
     fn dtmf_source() {
-        let s = store_with(&[("DTMF-Source", "rtp")]);
-        assert_eq!(s.dtmf_source(), Some("rtp"));
+        let s = store_with(&[("DTMF-Source", "INBAND_AUDIO")]);
+        assert_eq!(s.dtmf_source(), Some("INBAND_AUDIO"));
     }
 
     #[test]
