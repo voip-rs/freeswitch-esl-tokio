@@ -123,6 +123,15 @@ pub enum OriginateError {
         /// The timeout in whole seconds.
         seconds: u64,
     },
+    /// A `{}` or `<>` block on a bridge's leg, where the switch reads only `[]`: ahead of the
+    /// first leg it spreads to every one, and on a later leg it is endpoint text. A flat
+    /// `variables:` map in a config loads as `{}`.
+    LegBlockNotChannelScope {
+        /// Index of the group.
+        group: usize,
+        /// Index of the leg in its group.
+        leg: usize,
+    },
 }
 
 impl std::fmt::Display for OriginateError {
@@ -219,6 +228,11 @@ impl std::fmt::Display for OriginateError {
                 f,
                 "timeout of {seconds} seconds is zero or past what the switch reads into an int"
             ),
+            Self::LegBlockNotChannelScope { group, leg } => write!(
+                f,
+                "leg {leg} of bridge group {group} carries a {{}} or <> variable block, which the \
+                 switch does not read as that leg's; write it with `scope: channel`"
+            ),
         }
     }
 }
@@ -250,7 +264,8 @@ impl std::error::Error for OriginateError {
             | Self::ChannelScopeGlobalVariables
             | Self::EmptyBridgeGroup { .. }
             | Self::NoBridgeLegs
-            | Self::TimeoutOutOfRange { .. } => None,
+            | Self::TimeoutOutOfRange { .. }
+            | Self::LegBlockNotChannelScope { .. } => None,
         }
     }
 }

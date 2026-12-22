@@ -272,7 +272,10 @@ inner vec is simultaneous endpoints (`,`). A leading `{variables}` or
 `<variables>` block applies to all endpoints; `with_variables` refuses a
 `[variables]` one, which the switch reads as the first leg's, and keeps an
 empty one as none, and config load runs the same check. Per-endpoint
-`[variables]` are carried on each `Endpoint`.
+`[variables]` are carried on each `Endpoint`; a `{}` or `<>` block there is
+refused, since the switch reads only `[]` on a leg, except on the one leg of a
+bridge, whose block heads the dial string. There a `<>` block after a `{}` one is
+refused too: the switch reads every `<>` before the first `{}`.
 
 ```rust
 let bridge = BridgeDialString::new(vec![

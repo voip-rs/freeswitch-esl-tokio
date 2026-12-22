@@ -94,6 +94,8 @@ assert_eq!(scoped.scope(), VariablesType::Enterprise);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+The variables of one leg of a `BridgeDialString` take the explicit form with `scope: channel`: the switch reads no other block on a leg, so a flat map there is refused at load unless the bridge has only that leg.
+
 ## FreeSWITCH version and parser revision
 
 The version a deployment targets belongs in the application's own config, next to the connection, never inside an originate: it describes the switch, not the command. `FreeswitchVersion` and `BlockParse` both deserialize, so an application can carry the version and an explicit override for a build the crate does not vouch for:

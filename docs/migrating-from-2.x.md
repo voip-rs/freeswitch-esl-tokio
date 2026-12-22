@@ -18,7 +18,7 @@ Several mutators that returned `()` in 2.x now return a `Result`: `Variables::in
 
 ## Load deployed config before rolling out
 
-Config load refuses values 2.x loaded and then rendered into something the switch misread or dropped: a filter header with a space or named `add`/`delete`, an empty filter value, a `[]` block heading a bridge, an empty array or an item carrying `|:`, a bridge with no groups, a `sofia_contact` or `group_call` endpoint in an originate. The refusal arrives at startup on the production box, so load every deployed config with the 3.0 types first.
+Config load refuses values 2.x loaded and then rendered into something the switch misread or dropped: a filter header with a space or named `add`/`delete`, an empty filter value, a `[]` block heading a bridge, a leg of a bridge whose `variables:` are not `scope: channel`, an empty array or an item carrying `|:`, a bridge with no groups, a `sofia_contact` or `group_call` endpoint in an originate. The refusal arrives at startup on the production box, so load every deployed config with the 3.0 types first.
 
 ## SIP headers through your own sip-header
 
@@ -106,6 +106,7 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | `DialString::set_variables(vars)`, `variables_mut()` | removed from the trait; set a block with `with_variables(vars)`, which on `Endpoint` returns `Result<Endpoint, OriginateError>` and refuses one on an `ErrorEndpoint` with `OriginateError::VariablesNotSupported` where 2.x dropped it |
 | `BridgeDialString::new(groups)` returns `BridgeDialString` | returns `Result<BridgeDialString, OriginateError>`, refusing what parse and config load refuse: more legs or groups than the switch splits off, and a group whose bracket spans legs (`BracketSpansLegs`) at any parser revision; config load runs the same check |
 | `BridgeDialString::new(vec![])` and config `{"groups": []}` built a bridge with an empty argument; a group with no legs (`{"groups": [[]]}`) was refused as a bracket spanning legs | refused with `OriginateError::NoBridgeLegs` and `OriginateError::EmptyBridgeGroup { group }` |
+| `BridgeDialString::new` and config load accepted a leg carrying a `{}` or `<>` block, which the switch installed on every leg or read as endpoint text; a leg's flat `variables:` map loads as `{}` | refused with `OriginateError::LegBlockNotChannelScope { group, leg }`; write the leg's variables with `VariablesType::Channel`, or `scope: channel` and `vars:` in a config. The only leg of a bridge keeps any block, except a `<>` one under a `{}` `with_variables` block |
 | `BridgeDialString::groups_mut()` | removed; build a new one with `new` |
 | `BridgeDialString::with_variables(vars)` returns `BridgeDialString`, and it and config load take a block of any scope | returns `Result<BridgeDialString, OriginateError>`, refusing a `Channel` (`[]`) block with `ChannelScopeGlobalVariables`, since the switch reads it as the first leg's; an empty block is kept as `None`. Config load runs the same check |
 | `BridgeDialString::variables_mut()` | removed; call `with_variables` on the value |

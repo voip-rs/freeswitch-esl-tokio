@@ -275,6 +275,11 @@ Multiple blocks accumulate:
 [var1=a][var2=b]sofia/internal/1000@domain
 ```
 
+It is the only block a leg takes. A `{}` or `<>` ahead of the first leg heads the
+list and applies to every leg, and on a later one the switch reads it as endpoint
+text. `BridgeDialString` refuses either on a leg, unless the bridge has only that
+one.
+
 Unlike `{}` and `<>`, a `[]` block is parsed after the dial string is split
 into legs on `|` and then on `,`, and both splits run the same backslash-consuming
 cleanup as the block parse. Three consequences, all measured:
@@ -311,7 +316,8 @@ blocks accumulate.
 ### `<k=v>` -- enterprise (ultra-global) scope
 
 Applies across **all threads** in an enterprise originate (`:_:` separated
-sections).
+sections). Read only ahead of the first `{}`: after one, a `<` opens the
+endpoint text.
 
 ```
 <originate_timeout=60>{thread1_var=a}endpoint1:_:{thread2_var=b}endpoint2

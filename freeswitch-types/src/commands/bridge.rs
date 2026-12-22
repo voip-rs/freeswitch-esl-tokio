@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use super::endpoint::{Endpoint, SetVariables};
+use super::endpoint::{DialString, Endpoint, SetVariables};
 use super::originate::OriginateError;
 use super::variables::{
     installed_variables, read_error, BlockParse, DialStringCarrier, DialStringTarget, Variables,
@@ -42,6 +42,10 @@ pub struct BridgeDialString {
 impl BridgeDialString {
     /// Create a new bridge dial string, refusing what [`parse_for`](Self::parse_for) refuses at
     /// any [`BlockParse`].
+    ///
+    /// A leg's variables go in a [`Channel`](VariablesType::Channel) block, the only one the
+    /// switch reads there. The one leg of a bridge may carry any, since its block heads the dial
+    /// string.
     pub fn new(groups: Vec<Vec<Endpoint>>) -> Result<Self, OriginateError> {
         let bridge = Self {
             variables: None,
@@ -54,9 +58,11 @@ impl BridgeDialString {
     }
 
     /// Set the block heading the dial string, which applies to every leg. An empty block is
-    /// none; a `[]` block is refused, since the switch reads it as the first leg's.
+    /// none; a `[]` block is refused, since the switch reads it as the first leg's. A `{}` block
+    /// is refused ahead of a lone leg's `<>` one, which the switch then reads as endpoint text.
     pub fn with_variables(mut self, variables: Variables) -> Result<Self, OriginateError> {
         self.variables = global_variables(Some(variables))?;
+        self.check_leg_blocks()?;
         Ok(self)
     }
 
@@ -276,6 +282,7 @@ impl BridgeDialString {
         {
             return Err(too_many(Some(group)));
         }
+        self.check_leg_blocks()?;
         let target = DialStringTarget::new(CARRIER, block_parse);
         match self
             .groups
@@ -285,6 +292,42 @@ impl BridgeDialString {
             Some(group) => Err(OriginateError::BracketSpansLegs { group }),
             None => Ok(()),
         }
+    }
+
+    /// Refuse a leg's `{}` or `<>` block unless it heads the dial string, as the only leg's does.
+    /// The switch reads every `<>` block there before the first `{}`, so none after one.
+    fn check_leg_blocks(&self) -> Result<(), OriginateError> {
+        let lone_leg = self
+            .groups
+            .iter()
+            .flatten()
+            .count()
+            == 1;
+        let after_default = self
+            .variables
+            .as_ref()
+            .is_some_and(|vars| vars.scope() == VariablesType::Default);
+        let read = |scope| match scope {
+            VariablesType::Channel => true,
+            VariablesType::Default => lone_leg,
+            VariablesType::Enterprise => lone_leg && !after_default,
+        };
+        for (group, legs) in self
+            .groups
+            .iter()
+            .enumerate()
+        {
+            let refused = legs
+                .iter()
+                .position(|leg| {
+                    leg.variables()
+                        .is_some_and(|vars| !vars.is_empty() && !read(vars.scope()))
+                });
+            if let Some(leg) = refused {
+                return Err(OriginateError::LegBlockNotChannelScope { group, leg });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -384,9 +427,11 @@ impl TryFrom<config::BridgeDialString> for BridgeDialString {
     type Error = OriginateError;
 
     fn try_from(config: config::BridgeDialString) -> Result<Self, Self::Error> {
-        let mut bridge = Self::new(config.groups)?;
-        bridge.variables = global_variables(config.variables)?;
-        Ok(bridge)
+        let bridge = Self::new(config.groups)?;
+        match config.variables {
+            Some(variables) => bridge.with_variables(variables),
+            None => Ok(bridge),
+        }
     }
 }
 
@@ -394,7 +439,7 @@ impl TryFrom<config::BridgeDialString> for BridgeDialString {
 mod tests {
     use super::*;
     use crate::commands::endpoint::{
-        AudioEndpoint, DialString, ErrorEndpoint, LoopbackEndpoint, SofiaEndpoint, SofiaGateway,
+        AudioEndpoint, ErrorEndpoint, LoopbackEndpoint, SofiaEndpoint, SofiaGateway,
     };
     use crate::commands::variables::{BlockParse, VariablesType};
 
