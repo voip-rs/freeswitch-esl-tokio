@@ -436,10 +436,7 @@ back as *data* — `EslEvent::lossy_values()` for events, `EslResponse::lossy_va
 for the outbound `connect` reply — not a library log line or a collapsed `None`: the
 signal is inspectable, and the caller owns the warning and the PII call on the
 value. `strict_header_utf8` restores the old hard-fail; framing faults (missing
-`Content-Type`, no colon, oversize) stay fatal. The `connect` reply needs this because
-it is itself a serialized event. Every other reply and envelope is written unencoded,
-so its values are kept as sent: decoding one would alter a value that holds an escape
-of its own.
+`Content-Type`, no colon, oversize) stay fatal.
 
 The same argument covers the message *body*: Content-Length frames it in bytes,
 so non-UTF-8 there is no desync either — and unlike header values it is the

@@ -4,6 +4,11 @@
 //! other carrier uses, so framing reads resolve in any casing the same way an
 //! event lookup does. A raw map read by exact key misses any header the
 //! normaliser respells.
+//!
+//! Of all replies, only the outbound `connect` one is a serialized event, so it
+//! alone is percent-decoded; it is recognised by `Event-Name` opening it. Any
+//! other envelope is written unencoded, and decoding it would alter a value
+//! holding an escape of its own.
 
 // qual:allow(coupling, sdp) reason: "the parser owns its read buffer"
 use crate::{
