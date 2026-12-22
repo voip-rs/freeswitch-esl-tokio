@@ -69,13 +69,10 @@ pub(super) fn parse_media_section(
 
     let tables = attribute_tables(attributes, &mut section.warnings);
 
-    for (at, &pt) in media
-        .payloads
-        .iter()
-        .enumerate()
-    {
+    let mut seen = session::PayloadTypes::new();
+    for &pt in &media.payloads {
         // parse_rtpmap and parse_fmtp bind to the first entry carrying the payload type.
-        let first = !media.payloads[..at].contains(&pt);
+        let first = seen.insert(pt);
         // Name, clock rate, and channel count from rtpmap or the static table.
         let (name, clock_rate, rtpmap_channels, has_rtpmap) = if let Some((n, r, c)) = tables
             .rtpmap

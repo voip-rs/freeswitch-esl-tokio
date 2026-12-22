@@ -49,6 +49,28 @@ pub(crate) struct Media {
     pub(crate) attributes: Vec<Attribute>,
 }
 
+/// The payload types a format list has named, one slot per type below 128.
+pub(crate) struct PayloadTypes([bool; 128]);
+
+impl PayloadTypes {
+    pub(crate) fn new() -> Self {
+        Self([false; 128])
+    }
+
+    /// Add `pt`, reporting whether it was absent.
+    pub(crate) fn insert(&mut self, pt: u8) -> bool {
+        self.0
+            .get_mut(usize::from(pt))
+            .is_none_or(|named| !std::mem::replace(named, true))
+    }
+
+    fn contains(&self, pt: u8) -> bool {
+        self.0
+            .get(usize::from(pt))
+            .is_some_and(|&named| named)
+    }
+}
+
 /// A parsed session and what the switch's own parse of it would report.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Session {
@@ -332,7 +354,7 @@ struct SwitchSection {
     live: bool,
     connection: bool,
     /// The payload types `parse_rtpmap` binds to, on a live RTP section only.
-    rtp_payloads: Option<Vec<u8>>,
+    rtp_payloads: Option<PayloadTypes>,
 }
 
 /// The payload type opening an `a=rtpmap` or `a=fmtp` value, read with `parse_ul` below 128 as
@@ -435,9 +457,11 @@ impl Switch {
                     .as_ref()
                     .filter(|media| live && proto_has_rtp(&media.proto))
                     .map(|media| {
-                        media
-                            .payloads
-                            .clone()
+                        let mut listed = PayloadTypes::new();
+                        for &pt in &media.payloads {
+                            listed.insert(pt);
+                        }
+                        listed
                     });
                 self.sections
                     .push(SwitchSection {
@@ -472,7 +496,7 @@ impl Switch {
             .and_then(|section| {
                 section
                     .rtp_payloads
-                    .as_deref()
+                    .as_ref()
             })
         else {
             return;
@@ -488,7 +512,7 @@ impl Switch {
             .as_deref()
             .unwrap_or_default();
         if let Some((pt, rest)) = payload_type(value) {
-            if listed.contains(&pt) && rtpmap(rest).is_none() {
+            if listed.contains(pt) && rtpmap(rest).is_none() {
                 self.refuse(SwitchRejection::InvalidRtpmap, at);
             }
         }
