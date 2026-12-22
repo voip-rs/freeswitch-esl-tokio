@@ -984,14 +984,14 @@ mod tests {
         // FreeSWITCH serializes the outbound `connect` response with
         // switch_event_serialize(SWITCH_TRUE): every value is percent-encoded,
         // including the channel data. The parser must percent-decode them.
-        let data = "Content-Type: command/reply\n\
-             Reply-Text: +OK\n\
-             Socket-Mode: async\n\
-             Control: full\n\
-             Event-Name: CHANNEL_DATA\n\
+        let data = "Event-Name: CHANNEL_DATA\n\
              Channel-Name: sofia/internal/1000%40example.com\n\
              Unique-ID: abcd-1234\n\
              Caller-Caller-ID-Name: Test%20User\n\
+             Content-Type: command%2Freply\n\
+             Reply-Text: %2BOK%0A\n\
+             Socket-Mode: async\n\
+             Control: full\n\
              \n";
 
         parser
@@ -1030,7 +1030,7 @@ mod tests {
 
         let response = EslResponse::from_message(message);
         assert!(response.is_success());
-        assert_eq!(response.reply_text(), Some("+OK"));
+        assert_eq!(response.reply_text(), Some("+OK\n"));
         assert!(response
             .lossy_values()
             .is_empty());
@@ -1042,9 +1042,10 @@ mod tests {
         // (a Latin-1 caller name) is decoded lossily by default and surfaced
         // on the response, not a hard error.
         let mut parser = EslParser::new();
-        let data = "Content-Type: command/reply\n\
-             Reply-Text: +OK\n\
+        let data = "Event-Name: CHANNEL_DATA\n\
              Caller-Caller-ID-Name: Andr%E9\n\
+             Content-Type: command/reply\n\
+             Reply-Text: +OK\n\
              \n";
         parser
             .add_data(data.as_bytes())

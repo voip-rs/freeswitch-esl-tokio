@@ -12,14 +12,15 @@ use freeswitch_esl_tokio::commands::{GroupCall, LoopbackEndpoint};
 use freeswitch_esl_tokio::connection::AuthMethod;
 use freeswitch_esl_tokio::{
     parse_api_body, Application, ConnectionStatus, DialStringCarrier, DisconnectReason, Endpoint,
-    EslClient, EslConnectOptions, EslError, EslEventType, EventFormat, EventHeader, HeaderLookup,
-    LogLevel, Originate,
+    EslClient, EslConnectOptions, EslError, EslEventStream, EslEventType, EventFormat, EventHeader,
+    HeaderLookup, LogLevel, Originate,
 };
 use live_common::{
-    block_parse_under_test, connect, esl_env, kill_channel, target_under_test, wait_for_own_event,
-    ChannelReaper, CONN_SEMAPHORE,
+    block_parse_under_test, connect, esl_env, getvar, kill_channel, target_under_test,
+    wait_for_own_event, ChannelReaper, CONN_SEMAPHORE,
 };
 use std::time::Duration;
+use tokio::net::TcpListener;
 use tokio::time::Instant;
 
 /// The reader loop notices a shutdown on its own task, so the status arrives
@@ -377,19 +378,13 @@ async fn live_connect_userauth_truncated_response() {
     drop(permit);
 }
 
-/// The outbound `connect` reply carries every channel variable as a
-/// `variable_<name>` header. SIP-passthrough variables (`variable_sip_h_*`)
-/// must preserve the original SIP wire casing — `EslResponse::header()`
-/// must not collapse `variable_sip_h_X-MixedCase` into a lowercase bucket.
-///
-/// Drives a real outbound socket against FS to verify the wire path.
-#[tokio::test]
-#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
-async fn live_outbound_connect_response_preserves_underscored_case() {
-    use tokio::net::TcpListener;
-
-    let (inbound, mut events, permit) = connect().await;
-
+/// Originate a loopback call into a listener of ours and accept the outbound
+/// connection it makes, `vars` set on its channel.
+async fn dial_into_us(
+    inbound: &EslClient,
+    events: &mut EslEventStream,
+    vars: Variables,
+) -> (EslClient, EslEventStream) {
     // The originate's outcome is the only thing that explains a listener that
     // never gets dialed, so watch for it rather than inferring from a timeout.
     inbound
@@ -404,13 +399,6 @@ async fn live_outbound_connect_response_preserves_underscored_case() {
         .local_addr()
         .expect("a bound listener has a local address")
         .port();
-
-    // Inject a channel variable with mixed-case underscored name.
-    // FS preserves the variable name verbatim and emits it as
-    // `variable_<name>` in the connect reply.
-    let mut vars = Variables::new(VariablesType::Default);
-    vars.insert("MyMixed_Case_Var", "preserved")
-        .unwrap();
 
     let endpoint = LoopbackEndpoint::new("9199")
         .unwrap()
@@ -445,7 +433,7 @@ async fn live_outbound_connect_response_preserves_underscored_case() {
     );
     tokio::pin!(accept);
 
-    let (outbound, _outbound_events) = loop {
+    loop {
         tokio::select! {
             accepted = &mut accept => {
                 break accepted
@@ -468,7 +456,26 @@ async fn live_outbound_connect_response_preserves_underscored_case() {
                 None => panic!("event stream closed"),
             },
         }
-    };
+    }
+}
+
+/// The outbound `connect` reply carries every channel variable as a
+/// `variable_<name>` header. SIP-passthrough variables (`variable_sip_h_*`)
+/// must preserve the original SIP wire casing — `EslResponse::header()`
+/// must not collapse `variable_sip_h_X-MixedCase` into a lowercase bucket.
+///
+/// Drives a real outbound socket against FS to verify the wire path.
+#[tokio::test]
+#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
+async fn live_outbound_connect_response_preserves_underscored_case() {
+    let (inbound, mut events, permit) = connect().await;
+
+    // FS preserves the variable name verbatim and emits it as
+    // `variable_<name>` in the connect reply.
+    let mut vars = Variables::new(VariablesType::Default);
+    vars.insert("MyMixed_Case_Var", "preserved")
+        .unwrap();
+    let (outbound, _outbound_events) = dial_into_us(&inbound, &mut events, vars).await;
 
     let resp = outbound
         .connect_session()
@@ -514,6 +521,45 @@ async fn live_outbound_connect_response_preserves_underscored_case() {
     }
 
     drop(permit);
+}
+
+/// `connect` answers with an encoded event, `getvar` with the bare value: only
+/// the first is percent-decoded.
+#[tokio::test]
+#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
+async fn live_outbound_getvar_returns_the_value_the_channel_holds() {
+    let (inbound, mut events, _permit) = connect().await;
+
+    let held = "sip:user%40example.com;x=100%25 1000@example.com";
+    let address = "1000@example.com";
+    let mut vars = Variables::new(VariablesType::Default);
+    vars.insert("esl_test_escape", held)
+        .unwrap();
+    vars.insert("esl_test_address", address)
+        .unwrap();
+    let (outbound, _outbound_events) = dial_into_us(&inbound, &mut events, vars).await;
+
+    let connected = outbound
+        .connect_session()
+        .await
+        .expect("connect_session failed");
+    let got = outbound
+        .getvar("esl_test_escape")
+        .await;
+    let uuid = connected
+        .header_str("Unique-ID")
+        .expect("the connect reply names its channel")
+        .to_string();
+    let over_api = getvar(&inbound, &uuid, "esl_test_escape").await;
+    kill_channel(&inbound, &uuid).await;
+
+    assert_eq!(connected.variable_str("esl_test_address"), Some(address));
+    assert_eq!(over_api.as_deref(), Some(held));
+    assert_eq!(
+        got.expect("getvar failed")
+            .as_deref(),
+        Some(held)
+    );
 }
 
 #[tokio::test]

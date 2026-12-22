@@ -680,14 +680,64 @@ mod tests {
         );
     }
 
+    /// The envelopes mod_event_socket formats itself carry each value as it is
+    /// held. `getvar` puts a variable there, whose text may itself break a line
+    /// and go on like an event.
+    #[test]
+    fn an_envelope_that_is_not_an_event_keeps_its_values_as_sent() {
+        for (envelope, header, held) in [
+            (
+                "Content-Type: command/reply\nReply-Text: sip:a%40b;x=100%25\n\n",
+                "Reply-Text",
+                "sip:a%40b;x=100%25",
+            ),
+            (
+                "Content-Type: command/reply\nReply-Text: a%40b\nEvent-Name: x%40y\n\n",
+                "Reply-Text",
+                "a%40b",
+            ),
+            (
+                "Content-Type: command/reply\nReply-Text: caf%E9\n\n",
+                "Reply-Text",
+                "caf%E9",
+            ),
+            (
+                "Content-Type: text/disconnect-notice\nChannel-Name: sofia/lab/1%400\n\n",
+                "Channel-Name",
+                "sofia/lab/1%400",
+            ),
+        ] {
+            for strict in [false, true] {
+                let mut parser = EslParser::new().with_strict_header_utf8(strict);
+                parser
+                    .add_data(envelope.as_bytes())
+                    .unwrap();
+                let message = parser
+                    .parse_message()
+                    .unwrap_or_else(|e| panic!("{envelope:?}: {e}"))
+                    .unwrap();
+                assert_eq!(
+                    message
+                        .headers
+                        .header_str(header),
+                    Some(held),
+                    "{envelope:?}"
+                );
+                assert!(message
+                    .lossy_values
+                    .is_empty());
+            }
+        }
+    }
+
+    /// The outbound `connect` reply is a serialized event, encoded throughout.
     #[test]
     fn test_parse_headers_percent_decodes_values() {
-        // parse_headers decodes values: the outbound connect response is a
-        // serialized event (switch_event_serialize SWITCH_TRUE) whose values
-        // are percent-encoded, and that response flows through this path.
         let parser = EslParser::new();
         let (headers, lossy) = parser
-            .parse_headers("Channel-Name: sofia/internal/1000%40example.com\nX-Space: a%20b")
+            .parse_headers(
+                "Event-Name: CHANNEL_DATA\nChannel-Name: sofia/internal/1000%40example.com\nX-Space: a%20b",
+            )
             .unwrap();
 
         assert_eq!(
@@ -723,7 +773,8 @@ mod tests {
     #[test]
     fn test_connect_response_non_utf8_value_strict_error() {
         let mut parser = EslParser::new().with_strict_header_utf8(true);
-        let data = "Content-Type: command/reply\nCaller-Caller-ID-Name: Andr%E9\n\n";
+        let data =
+            "Event-Name: CHANNEL_DATA\nCaller-Caller-ID-Name: Andr%E9\nContent-Type: command/reply\n\n";
         parser
             .add_data(data.as_bytes())
             .unwrap();
@@ -943,11 +994,10 @@ mod tests {
         assert_eq!(keys, vec!["User-Data", "key1"]);
     }
 
+    /// The switch writes a log line's metadata unencoded, so an escape there is
+    /// the text it logged.
     #[test]
-    fn envelope_lossy_value_survives_a_framed_body() {
-        // log/data is the one envelope carrying more than framing headers, so
-        // it is where an outer header can decode lossily on a body-bearing
-        // frame -- the signal must reach the event, not stop at the transition.
+    fn log_metadata_is_kept_as_sent() {
         let mut parser = EslParser::new();
         let log_text = "some log line\n";
         let data = format!(
@@ -962,23 +1012,16 @@ mod tests {
             .parse_message()
             .unwrap()
             .unwrap();
-        assert!(!message
-            .lossy_values
-            .is_empty());
 
         let event = parser
             .parse_event(message, EventFormat::Plain)
             .unwrap();
 
         assert_eq!(event.body(), Some(log_text));
-        assert_eq!(event.header_str("User-Data"), Some("Andr\u{FFFD}"));
-        let entry = event
+        assert_eq!(event.header_str("User-Data"), Some("Andr%E9"));
+        assert!(event
             .lossy_values()
-            .iter()
-            .next()
-            .unwrap();
-        assert_eq!(entry.key(), "User-Data");
-        assert_eq!(entry.raw_value(), "Andr%E9");
+            .is_empty());
     }
 
     #[test]
