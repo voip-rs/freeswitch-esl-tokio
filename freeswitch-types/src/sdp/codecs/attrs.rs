@@ -296,6 +296,149 @@ mod tests {
         assert_eq!(pcmu.ptime(), Some(20));
     }
 
+    /// What `atoi` makes 30 of.
+    const READ_AS_30: &[&str] = &[" 30", "30 ", "30ms", "+30", "\t30", "30,40", "30.9"];
+    /// What `atoi` makes nothing usable of.
+    const READ_AS_UNSET: &[&str] = &["", " ", "0", "0x1e", "ms30", "-30", "- 30", ".5"];
+
+    /// The switch reads both attributes with `atoi`.
+    #[test]
+    fn ptime_and_maxptime_read_as_atoi_reads_them() {
+        for level in ["session", "media"] {
+            for raw in READ_AS_30 {
+                let attributes = format!("a=ptime:{raw}\r\na=maxptime:{raw}\r\n");
+                let media = "m=audio 5004 RTP/AVP 0\r\n";
+                let sdp = match level {
+                    "session" => format!("{}{attributes}{media}", sdp_header()),
+                    _ => format!("{}{media}{attributes}", sdp_header()),
+                };
+                let codecs = SdpCodecs::parse(&sdp).unwrap();
+                let rtp = rtp_codec(codecs.entries());
+                assert_eq!(rtp[0].ptime(), Some(30), "{level} {raw:?}");
+                assert_eq!(rtp[0].maxptime(), Some(30), "{level} {raw:?}");
+                assert!(
+                    codecs
+                        .warnings()
+                        .is_empty(),
+                    "{level} {raw:?}: {:?}",
+                    codecs.warnings()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_ptime_atoi_reads_nothing_usable_from_is_unset_with_a_warning() {
+        // An attribute with no value at all is not one the switch reads.
+        for raw in &READ_AS_UNSET[1..] {
+            let sdp = format!(
+                "{}m=audio 5004 RTP/AVP 0\r\na=ptime:{raw}\r\n",
+                sdp_header()
+            );
+            let codecs = SdpCodecs::parse(&sdp).unwrap();
+            let rtp = rtp_codec(codecs.entries());
+            assert_eq!(rtp[0].ptime(), Some(20), "{raw:?}");
+            assert!(
+                matches!(
+                    codecs.warnings(),
+                    [SdpWarning::UnparseableNumericAttribute { .. }]
+                ),
+                "{raw:?}: {:?}",
+                codecs.warnings()
+            );
+        }
+    }
+
+    /// `ptime = atoi(...)` overwrites the session's, and add_audio_codec replaces a 0 with the
+    /// codec's default.
+    #[test]
+    fn a_media_ptime_of_zero_still_replaces_the_session_ptime() {
+        let sdp = format!(
+            "{}a=ptime:30\r\nm=audio 5004 RTP/AVP 0\r\na=ptime:0\r\n",
+            sdp_header()
+        );
+        let codecs = SdpCodecs::parse(&sdp).unwrap();
+        assert_eq!(rtp_codec(codecs.entries())[0].ptime(), Some(20));
+    }
+
+    /// The switch's walk passes an `a=ptime` with no value and goes on to the next.
+    #[test]
+    fn a_ptime_with_no_value_is_passed_over() {
+        let sdp = format!(
+            "{}m=audio 5004 RTP/AVP 0\r\na=ptime\r\na=ptime:30\r\n",
+            sdp_header()
+        );
+        let codecs = SdpCodecs::parse(&sdp).unwrap();
+        assert_eq!(rtp_codec(codecs.entries())[0].ptime(), Some(30));
+        assert!(codecs
+            .warnings()
+            .is_empty());
+    }
+
+    /// mod_siren, mod_opus and mod_ilbc read their parameters with `atoi`.
+    #[test]
+    fn fmtp_numbers_read_as_atoi_reads_them() {
+        let codec = |rtpmap: &str, fmtp: &str| {
+            let sdp = format!(
+                "{}m=audio 5004 RTP/AVP 100\r\na=rtpmap:100 {rtpmap}\r\na=fmtp:100 {fmtp}\r\n",
+                sdp_header()
+            );
+            let codecs = SdpCodecs::parse(&sdp).unwrap();
+            let codec = rtp_codec(codecs.entries())[0].clone();
+            (
+                codec.ptime(),
+                codec.bitrate(),
+                codecs
+                    .warnings()
+                    .len(),
+            )
+        };
+        for raw in READ_AS_30 {
+            assert_eq!(
+                codec("G7221/16000", &format!("bitrate={raw}")),
+                (Some(20), Some(30), 0),
+                "{raw:?}"
+            );
+            assert_eq!(
+                codec("opus/48000/2", &format!("ptime={raw}")),
+                (Some(30), None, 0),
+                "{raw:?}"
+            );
+            assert_eq!(
+                codec("iLBC/8000", &format!("mode={}", raw.replace("30", "20"))),
+                (Some(20), None, 0),
+                "{raw:?}"
+            );
+        }
+        for raw in READ_AS_UNSET {
+            assert_eq!(
+                codec("G7221/16000", &format!("bitrate={raw}")),
+                (Some(20), None, 1),
+                "{raw:?}"
+            );
+            assert_eq!(
+                codec("opus/48000/2", &format!("ptime={raw}")),
+                (Some(20), None, 1),
+                "{raw:?}"
+            );
+            assert_eq!(
+                codec("iLBC/8000", &format!("mode={raw}")),
+                (Some(30), None, 1),
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_rtpmap_channel_count_takes_a_sign_as_atoi_does() {
+        let sdp = format!(
+            "{}m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 opus/48000/+2\r\n",
+            sdp_header()
+        );
+        let codecs = SdpCodecs::parse(&sdp).unwrap();
+        assert_eq!(rtp_codec(codecs.entries())[0].channels(), Some(2));
+    }
+
     // --- direction attributes ---
 
     #[test]
