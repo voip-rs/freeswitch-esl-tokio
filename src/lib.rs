@@ -182,13 +182,13 @@ pub use freeswitch_types::{
     ParseGroupCallOrderError, ParseHangupCauseError, ParseHeaderError, ParseLogLevelError,
     ParsePriorityError, ParseReadResultError, ParseSipHangupDispositionError,
     ParseSipPassthroughError, ParseSipStatusCodeError, ParseSipUserPingStatusError,
-    ParseSofiaEventSubclassError, ParseTimetableError, ParseTimetablePrefixError, ReadResult,
-    RtpStatUnit, SipHangupDisposition, SipHeaderPrefix, SipPassthroughHeader, SipUserPingStatus,
-    SofiaChannelName, SofiaEventSubclass, TimetableField, TimetablePrefix, UndeliverableVariable,
-    UnvouchedVersion, UuidAnswer, UuidBridge, UuidDeflect, UuidGetVar, UuidHold, UuidHoldAction,
-    UuidKill, UuidSendDtmf, UuidSetVar, UuidTransfer, VariableFault, VariableName, VariablePart,
-    Variables, VariablesType, DEFAULT_ESL_PASSWORD, DEFAULT_ESL_PORT, MAX_ARRAY_ITEMS,
-    VARIABLE_PREFIX,
+    ParseSofiaEventSubclassError, ParseTimetableError, ParseTimetableFieldError,
+    ParseTimetablePrefixError, ReadResult, RtpStatUnit, SipHangupDisposition, SipHeaderPrefix,
+    SipPassthroughHeader, SipUserPingStatus, SofiaChannelName, SofiaEventSubclass, TimetableField,
+    TimetablePrefix, UndeliverableVariable, UnvouchedVersion, UuidAnswer, UuidBridge, UuidDeflect,
+    UuidGetVar, UuidHold, UuidHoldAction, UuidKill, UuidSendDtmf, UuidSetVar, UuidTransfer,
+    VariableFault, VariableName, VariablePart, Variables, VariablesType, DEFAULT_ESL_PASSWORD,
+    DEFAULT_ESL_PORT, MAX_ARRAY_ITEMS, VARIABLE_PREFIX,
 };
 
 #[cfg(doctest)]

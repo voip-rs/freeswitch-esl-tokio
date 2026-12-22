@@ -69,7 +69,7 @@ pub use channel::{
     channel_driver, AnswerState, CallDirection, CallState, ChannelState, ChannelTimetable,
     HangupCause, HangupCauseValue, ParseAnswerStateError, ParseCallDirectionError,
     ParseCallStateError, ParseChannelStateError, ParseHangupCauseError, ParseTimetableError,
-    ParseTimetablePrefixError, TimetableField, TimetablePrefix,
+    ParseTimetableFieldError, ParseTimetablePrefixError, TimetableField, TimetablePrefix,
 };
 #[cfg(feature = "esl")]
 pub use commands::{

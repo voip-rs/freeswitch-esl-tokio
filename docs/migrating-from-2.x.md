@@ -173,6 +173,7 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | `ParseHeaderError`'s `Display` was the inner parser's message (`unknown hangup cause (5 bytes)`) | names the value that did not parse (`hangup cause did not parse`); the parser's message is `source()`, so print the chain |
 | `EslEvent::push_header` / `unshift_header` onto a header holding `""` give `ARRAY::\|:v` / `ARRAY::v\|:` | set it to `v`: the switch deletes a header set to an empty value, so there is nothing to stack onto |
 | `TimetablePrefix` serialized as its variant name (`"OtherLeg"`, `"PostOriginator"`) and had no `FromStr` | serializes as its wire prefix (`"Other-Leg"`, `"POST-ORIGINATOR"`); deserialize accepts that in any ASCII case and the 2.x variant name. `"Other-Leg".parse::<TimetablePrefix>()` reads the prefix in its wire case only, refusing any other with `ParseTimetablePrefixError`; `TimetablePrefix::ALL` lists every prefix |
+| `TimetableField` serialized as its variant name (`"HoldAccum"`) | serializes as its header suffix (`"Channel-Hold-Accum"`); deserialize accepts that in any ASCII case and the 2.x variant name. It also has `Display`, a strict `FromStr` and `ALL` |
 | `ParseMuteActionError`, `ParseHoldActionError` at the crate roots | in `commands::conference`, beside the actions they belong to |
 
 ## SDP (`sdp` feature)

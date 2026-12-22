@@ -432,31 +432,27 @@ impl ParseTimetableError {
 /// extracted.
 macro_rules! channel_timetable_fields {
     ($($field:ident => $Variant:ident => $suffix:literal),+ $(,)?) => {
-        /// One timetable header, named rather than positional.
-        ///
-        /// [`header_name()`](Self::header_name) composes the wire header a
-        /// consumer wanting a single timestamp has to subscribe to, filter on or
-        /// look up. The alternative is indexing
-        /// [`ChannelTimetable::SUFFIXES`](ChannelTimetable::SUFFIXES) by
-        /// position, which changes meaning if the table is ever reordered.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-        #[non_exhaustive]
-        pub enum TimetableField {
-            $(
-                #[doc = concat!("`", $suffix, "`, into [`ChannelTimetable::", stringify!($field), "`].")]
-                $Variant,
-            )+
+        wire_enum! {
+            /// One timetable header, named rather than positional.
+            ///
+            /// The wire name is the header suffix, without any prefix;
+            /// [`header_name()`](Self::header_name) composes the wire header a
+            /// consumer wanting a single timestamp has to subscribe to, filter on or
+            /// look up. The alternative is indexing
+            /// [`ChannelTimetable::SUFFIXES`](ChannelTimetable::SUFFIXES) by
+            /// position, which changes meaning if the table is ever reordered.
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+            pub enum TimetableField {
+                $(
+                    #[doc = concat!("`", $suffix, "`, into [`ChannelTimetable::", stringify!($field), "`].")]
+                    $Variant => $suffix,
+                )+
+            }
+            error ParseTimetableFieldError("timetable field");
+            tests: timetable_field_wire_tests;
         }
 
         impl TimetableField {
-            /// Header suffix, without any prefix.
-            pub fn as_str(&self) -> &'static str {
-                match self {
-                    $(Self::$Variant => $suffix,)+
-                }
-            }
-
             /// Full wire header name for a call leg.
             ///
             /// Takes the same prefix forms as
@@ -988,19 +984,6 @@ mod tests {
             TimetableField::Hungup.header_name("Call-1"),
             "Call-1-Channel-Hangup-Time"
         );
-    }
-
-    #[cfg(feature = "serde")]
-    #[test]
-    fn timetable_field_serde_is_the_wire_name() {
-        crate::serde_name::tests::assert_wire_names(&[
-            (TimetableField::HoldAccum, "Channel-Hold-Accum", "HoldAccum"),
-            (
-                TimetableField::ProgressMedia,
-                "Channel-Progress-Media-Time",
-                "ProgressMedia",
-            ),
-        ]);
     }
 
     #[test]
