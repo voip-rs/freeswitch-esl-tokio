@@ -1104,9 +1104,17 @@ mod tests {
 
     /// mod_event_socket ends the domain, and starts the password, at the first
     /// `:` after the `@`, and again at a `:` before it, so either mis-splits.
+    /// Without a user or a domain it answers `-ERR invalid` and hangs up.
     #[test]
-    fn a_colon_in_the_userauth_user_is_refused() {
-        for user in ["adm:in@default", "admin@def:ault"] {
+    fn a_userauth_user_the_switch_cannot_read_is_refused() {
+        for user in [
+            "adm:in@default",
+            "admin@def:ault",
+            "admin",
+            "admin@",
+            "@default",
+            "",
+        ] {
             let cmd = EslCommand::UserAuth {
                 user: user.to_string(),
                 password: Secret("pass".to_string()),

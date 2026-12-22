@@ -826,23 +826,42 @@ impl EslClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command::Secret;
 
-    /// Refused before any socket opens, without quoting the user back.
+    /// Refused before any socket opens, however the method was built and
+    /// without quoting the user back. Nothing says the switch refused it.
     #[tokio::test]
-    async fn a_user_without_a_domain_is_refused_unquoted() {
-        let method = AuthMethod::user("nodomain-sentinel", "pass").expect("no colon");
-        let err = EslClient::connect_with_auth("localhost", 1, method, EslConnectOptions::new())
-            .await
-            .expect_err("a user without @ is refused");
-        assert!(
-            matches!(err, EslError::AuthenticationFailed { .. }),
-            "{err:?}"
-        );
-        assert!(
-            !err.to_string()
-                .contains("nodomain-sentinel"),
-            "{err}"
-        );
+    async fn a_user_the_switch_cannot_read_is_refused_before_dialing() {
+        for user in [
+            "nodomain-sentinel",
+            "sentinel@",
+            "@sentinel",
+            "sentinel@a:b",
+            "",
+        ] {
+            let built = AuthMethod::user(user, "pass").expect_err(user);
+            let by_hand = AuthMethod::User {
+                user: user.into(),
+                password: Secret::new("pass"),
+            };
+            let connected =
+                EslClient::connect_with_auth("localhost", 1, by_hand, EslConnectOptions::new())
+                    .await
+                    .expect_err(user);
+            for err in [built, connected] {
+                assert!(!err.is_connection_error(), "{user:?}: {err:?}");
+                assert!(!err.is_recoverable(), "{user:?}: {err:?}");
+                assert!(
+                    !matches!(err, EslError::AuthenticationFailed { .. }),
+                    "{user:?}: {err:?}"
+                );
+                assert!(
+                    !err.to_string()
+                        .contains("sentinel"),
+                    "{err}"
+                );
+            }
+        }
     }
 
     /// The disconnect reason after the reader panics on its next message.
