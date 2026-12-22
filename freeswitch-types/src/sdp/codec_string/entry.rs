@@ -108,7 +108,7 @@ impl CodecStringEntry {
     ///
     /// - [`CodecStringError::AtInFmtp`] — `@` is unrepresentable in fmtp (the
     ///   `@` split precedes the `~` split in FreeSWITCH's parser).
-    /// - [`CodecStringError::DotInFmtpWithoutModule`] — a `.` in fmtp without a
+    /// - [`CodecStringError::DotInFmtpWithoutModname`] — a `.` in fmtp without a
     ///   module prefix becomes the module-name boundary; the codec is silently
     ///   dropped. Set the module prefix first with [`with_modname`](Self::with_modname).
     /// - [`CodecStringError::WireInjection`] — `\n` and `\r` can inject ESL commands, and a
@@ -250,7 +250,7 @@ impl CodecStringEntry {
 
     /// Clear the module prefix.
     ///
-    /// Returns [`CodecStringError::DotInFmtpWithoutModule`] if the current fmtp
+    /// Returns [`CodecStringError::DotInFmtpWithoutModname`] if the current fmtp
     /// contains a `.` — removing the prefix would make the entry re-parse with the
     /// dot as the module boundary, silently dropping the codec. The entry is left
     /// unchanged on error.
@@ -461,7 +461,7 @@ mod tests {
         assert!(result.is_err());
         assert!(matches!(
             result.unwrap_err(),
-            CodecStringError::DotInFmtpWithoutModule(_)
+            CodecStringError::DotInFmtpWithoutModname(_)
         ));
     }
 

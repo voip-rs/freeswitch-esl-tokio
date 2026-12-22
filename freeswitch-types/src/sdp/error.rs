@@ -144,7 +144,7 @@ pub enum CodecStringError {
     /// The `.` split also precedes the `~` split, so the first dot becomes the
     /// module-name boundary and the mangled name misses the hash — the codec is
     /// dropped with no log.
-    DotInFmtpWithoutModule(String),
+    DotInFmtpWithoutModname(String),
     /// The codec name is empty or otherwise invalid.
     InvalidCodecName(String),
     /// A codec name, field or whole codec string contains `\n`, `\r` or a NUL.
@@ -282,7 +282,7 @@ impl CodecStringError {
         match fault {
             FmtpFault::LineBreakOrNul => Self::wire_injection("fmtp", value),
             FmtpFault::At => Self::AtInFmtp(value.into()),
-            FmtpFault::DotWithoutModname => Self::DotInFmtpWithoutModule(value.into()),
+            FmtpFault::DotWithoutModname => Self::DotInFmtpWithoutModname(value.into()),
         }
     }
 
@@ -327,7 +327,7 @@ impl fmt::Display for CodecStringError {
                  '~' split, so it would be read as a qualifier rather than fmtp content",
                 v.len()
             ),
-            Self::DotInFmtpWithoutModule(v) => write!(
+            Self::DotInFmtpWithoutModname(v) => write!(
                 f,
                 "format-parameter value ({} bytes) contains '.' with no module prefix: the \
                  first dot becomes the module-name boundary and the codec would be silently \
