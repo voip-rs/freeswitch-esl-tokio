@@ -279,6 +279,14 @@ async fn handle_answered_channel(
     }
     println!("{}: final codec string: {}", short, codec_string);
 
+    // The switch reads a fixed number of entries, each up to a fixed length, and drops
+    // the rest without a log. Appending may pass those limits and dedup() may come back
+    // under them, so check last, on the string about to be sent.
+    if let Err(e) = codec_string.check_deliverable() {
+        warn!("{short}: codec string not sent: {e}");
+        return;
+    }
+
     // absolute_codec_string takes precedence over codec_string and
     // ep_codec_string, and takes effect on the next SDP offer this leg generates.
     let name = ChannelVariable::AbsoluteCodecString;

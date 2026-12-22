@@ -53,7 +53,8 @@ impl CodecString {
     /// Returns [`CodecStringError::TooManyEntries`] when the list already holds
     /// [`MAX_SWITCH_ENTRIES`](Self::MAX_SWITCH_ENTRIES); the entry is not appended.
     /// The bulk operations ([`Extend`], [`FromIterator`], [`extend_from`](Self::extend_from),
-    /// [`append`](Self::append), [`insert`](Self::insert)) do not check the cap.
+    /// [`append`](Self::append), [`insert`](Self::insert)) do not check the cap;
+    /// [`check_deliverable`](Self::check_deliverable) does.
     pub fn push(&mut self, entry: CodecStringEntry) -> Result<(), CodecStringError> {
         if self
             .0
@@ -203,6 +204,44 @@ impl CodecString {
     /// [`push`](Self::push) and by both parse modes; see `docs/codec-string-format.md`
     /// for what the switch does with the 50th slot and everything after it.
     pub const MAX_SWITCH_ENTRIES: usize = 50;
+
+    /// Longest entry FreeSWITCH reads, in bytes, counted once its split has taken the escapes
+    /// off (`buf[256]`, one byte of it a NUL, in `switch_loadable_module_get_codecs_sorted`).
+    pub const MAX_SWITCH_ENTRY_LEN: usize = 255;
+
+    /// Whether the switch reads this codec string whole.
+    ///
+    /// Returns [`CodecStringError::TooManyEntries`] past
+    /// [`MAX_SWITCH_ENTRIES`](Self::MAX_SWITCH_ENTRIES) entries, and
+    /// [`CodecStringError::EntryTooLong`] for the first entry past
+    /// [`MAX_SWITCH_ENTRY_LEN`](Self::MAX_SWITCH_ENTRY_LEN) bytes. The switch cuts either
+    /// with no log.
+    ///
+    /// Call it last, on the string about to be sent. The bulk operations
+    /// ([`extend_from`](Self::extend_from), [`append`](Self::append), [`Extend`],
+    /// [`FromIterator`]) and [`insert`](Self::insert) skip these limits, because a later
+    /// [`dedup`](Self::dedup) can bring the string back under them.
+    pub fn check_deliverable(&self) -> Result<(), CodecStringError> {
+        if self.len() > Self::MAX_SWITCH_ENTRIES {
+            return Err(CodecStringError::too_many_entries(
+                self.len(),
+                Self::MAX_SWITCH_ENTRIES,
+            ));
+        }
+        match self
+            .iter()
+            .map(CodecStringEntry::switch_len)
+            .enumerate()
+            .find(|&(_, len)| len > Self::MAX_SWITCH_ENTRY_LEN)
+        {
+            Some((index, len)) => Err(CodecStringError::EntryTooLong {
+                index,
+                len,
+                limit: Self::MAX_SWITCH_ENTRY_LEN,
+            }),
+            None => Ok(()),
+        }
+    }
 }
 
 impl fmt::Display for CodecString {
@@ -581,6 +620,52 @@ mod tests {
         assert!(cs
             .push(CodecStringEntry::new("PCMU").unwrap())
             .is_ok());
+    }
+
+    #[test]
+    fn a_bulk_operation_past_the_cap_is_undeliverable_until_dedup() {
+        let mut cs = filled_to_cap();
+        assert_eq!(cs.check_deliverable(), Ok(()));
+        cs.extend_from(&filled_to_cap());
+        assert_eq!(
+            cs.check_deliverable(),
+            Err(CodecStringError::TooManyEntries {
+                entries: 2 * CodecString::MAX_SWITCH_ENTRIES,
+                limit: CodecString::MAX_SWITCH_ENTRIES,
+            })
+        );
+        cs.dedup();
+        assert_eq!(cs.check_deliverable(), Ok(()));
+    }
+
+    #[test]
+    fn an_entry_past_the_switch_buffer_is_undeliverable() {
+        // "x~" and "@20i" around the fmtp, whose commas render escaped.
+        let entry = |fmtp_len: usize| {
+            CodecStringEntry::new("x")
+                .unwrap()
+                .with_fmtp(",".repeat(fmtp_len))
+                .unwrap()
+                .with_ptime(20)
+        };
+        let room = CodecString::MAX_SWITCH_ENTRY_LEN - "x~@20i".len();
+        let mut cs: CodecString = [CodecStringEntry::new("PCMU").unwrap(), entry(room)]
+            .into_iter()
+            .collect();
+        assert_eq!(cs.check_deliverable(), Ok(()));
+        cs.append(
+            &mut [entry(room + 1)]
+                .into_iter()
+                .collect(),
+        );
+        assert_eq!(
+            cs.check_deliverable(),
+            Err(CodecStringError::EntryTooLong {
+                index: 2,
+                len: 256,
+                limit: 255,
+            })
+        );
     }
 
     #[test]

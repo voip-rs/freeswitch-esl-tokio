@@ -224,6 +224,19 @@ pub enum CodecStringError {
     /// The switch looks an empty module name up like any other, finds none and drops
     /// the entry with no log.
     EmptyModname,
+    /// An entry is longer than FreeSWITCH reads.
+    ///
+    /// Each one is copied into a fixed buffer that cuts what does not fit with no log, and
+    /// the switch reads the rest as if it were whole.
+    #[non_exhaustive]
+    EntryTooLong {
+        /// Which entry.
+        index: usize,
+        /// How many bytes of it the switch would copy, its escapes already spent.
+        len: usize,
+        /// The cap, [`CodecString::MAX_SWITCH_ENTRY_LEN`](super::CodecString::MAX_SWITCH_ENTRY_LEN).
+        limit: usize,
+    },
     /// An entry was inserted past the end of the codec string.
     #[non_exhaustive]
     IndexOutOfBounds {
@@ -356,6 +369,11 @@ impl fmt::Display for CodecStringError {
                 value.len()
             ),
             Self::EmptyModname => f.write_str("the module name is empty"),
+            Self::EntryTooLong { index, len, limit } => write!(
+                f,
+                "codec-string entry {index} is {len} bytes long, past the {limit} \
+                 FreeSWITCH reads; the rest would be cut with no log"
+            ),
             Self::IndexOutOfBounds { index, len } => write!(
                 f,
                 "cannot insert at index {index} of a codec string of {len} entries"

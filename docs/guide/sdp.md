@@ -35,6 +35,10 @@ for dropped in codecs.retain_available(&loaded) {
     eprintln!("not offering {dropped}");
 }
 
+// Last, on the string about to be sent: the switch drops what exceeds its entry
+// count or entry length without a log, and extend_from() may pass those limits.
+codecs.check_deliverable()?;
+
 // UuidSetVar quotes the value for uuid_setvar's blank split, and AMR format
 // parameters routinely contain "; ".
 let set = UuidSetVar::new(uuid, ChannelVariable::AbsoluteCodecString.to_string(), codecs.to_string())?;

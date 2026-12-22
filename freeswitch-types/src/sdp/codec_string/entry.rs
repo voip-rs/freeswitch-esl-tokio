@@ -8,7 +8,7 @@ use std::str::FromStr;
 
 use crate::sdp::error::{CodecNameFault, CodecStringError, FmtpFault};
 use crate::sdp::static_payload::{default_ptime, default_rate};
-use crate::switch_passes::separate::escape_inside_token;
+use crate::switch_passes::separate::{escape_inside_token, takes_a_backslash};
 
 use super::parse::{
     normalize_fmtp_trailing_space, parse_entry, split_codec_string, ENTRY_DELIMITER,
@@ -296,6 +296,20 @@ impl CodecStringEntry {
     /// loaded implementation (see [`CodecString::qualified`](super::CodecString::qualified)).
     pub fn clear_channels(&mut self) {
         self.channels = None;
+    }
+
+    /// How many bytes of this entry the switch copies: what [`Display`](fmt::Display) writes,
+    /// less the backslashes its split takes off first.
+    pub(super) fn switch_len(&self) -> usize {
+        let escapes = self
+            .fmtp()
+            .unwrap_or_default()
+            .chars()
+            .filter(|&c| takes_a_backslash(c, Some(ENTRY_DELIMITER)))
+            .count();
+        self.to_string()
+            .len()
+            - escapes
     }
 
     /// Drop qualifiers whose value already equals the FreeSWITCH default for this codec

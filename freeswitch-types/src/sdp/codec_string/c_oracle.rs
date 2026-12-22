@@ -83,6 +83,63 @@ fn looked_up(entry: &CodecStringEntry) -> CodecLookup {
     }
 }
 
+/// Codec strings about the switch's two limits: entries of distinct names, so that none is
+/// dropped as a duplicate, each ending in an fmtp, so that a cut one is looked up short.
+fn near_the_limits() -> impl Strategy<Value = CodecString> {
+    let entry = || {
+        let len = prop_oneof![
+            60 => 1usize..8,
+            1 => CodecString::MAX_SWITCH_ENTRY_LEN - 8..CodecString::MAX_SWITCH_ENTRY_LEN + 4,
+        ];
+        (len, select(&["a", ",", "'", "\\", "é"][..]))
+    };
+    let entries = CodecString::MAX_SWITCH_ENTRIES;
+    prop_oneof![vec(entry(), 0..4), vec(entry(), entries - 2..entries + 3)].prop_map(|entries| {
+        entries
+            .into_iter()
+            .enumerate()
+            .filter_map(|(at, (len, filler))| {
+                let mut fmtp = filler.repeat(len / filler.len());
+                fmtp += &"z".repeat(len % filler.len());
+                CodecStringEntry::new(format!("N{at}"))
+                    .and_then(|entry| entry.with_fmtp(fmtp))
+                    .ok()
+            })
+            .collect()
+    })
+}
+
+/// A codec string is deliverable exactly when the switch looks up every entry whole.
+#[test]
+fn a_deliverable_codec_string_is_one_the_switch_reads_whole() {
+    against_the_c(
+        file!(),
+        "a_deliverable_codec_string_is_one_the_switch_reads_whole",
+        near_the_limits(),
+        |c, codecs| {
+            let whole: Vec<_> = codecs
+                .iter()
+                .map(looked_up)
+                .collect();
+            let lookups = c.codec_lookups(
+                codecs
+                    .to_string()
+                    .as_bytes(),
+            );
+            prop_assert_eq!(
+                codecs
+                    .check_deliverable()
+                    .is_ok(),
+                lookups == whole,
+                "{:?} on {}",
+                codecs.check_deliverable(),
+                codecs
+            );
+            Ok(())
+        },
+    );
+}
+
 /// Whether the switch reads out of `input` an entry no builder makes, each entry read alone so
 /// that none hides as another's duplicate.
 fn holds_an_unbuildable_entry(c: Oracle, input: &str) -> bool {
