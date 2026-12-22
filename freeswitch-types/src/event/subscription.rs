@@ -797,9 +797,23 @@ mod tests {
         assert!(swallowed_event_types("HEARTBEAT CHANNEL_CREATE").is_empty());
     }
 
+    /// The switch takes an event name in any case, with or without the prefix
+    /// of its C constant, so each of these is one it swallowed.
     #[test]
-    fn swallowed_event_types_matches_custom_case_insensitively() {
+    fn swallowed_event_types_reads_names_as_the_switch_does() {
         assert_eq!(swallowed_event_types("custom HEARTBEAT"), ["HEARTBEAT"]);
+        assert_eq!(
+            swallowed_event_types("SWITCH_EVENT_CUSTOM a::b heartbeat switch_event_trap c::d"),
+            ["heartbeat", "switch_event_trap"]
+        );
+    }
+
+    #[test]
+    fn a_prefixed_custom_token_still_ends_the_list() {
+        assert_eq!(
+            order_event_tokens(["SWITCH_EVENT_CUSTOM", "HEARTBEAT"], ["a::b"]),
+            ["HEARTBEAT", "CUSTOM", "a::b"]
+        );
     }
 
     #[test]

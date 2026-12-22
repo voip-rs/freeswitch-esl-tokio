@@ -275,6 +275,25 @@ async fn a_refused_line_break_puts_nothing_on_the_wire() {
     .await;
 }
 
+/// The switch answers an empty list with `-ERR no keywords supplied`.
+#[tokio::test]
+async fn an_empty_event_list_is_nothing_to_do() {
+    wire_round_trip("noop\n\n", |client| async move {
+        let none: [EslEventType; 0] = [];
+        client
+            .subscribe_events(EventFormat::Plain, none)
+            .await?;
+        client
+            .nixevent(none)
+            .await?;
+        client
+            .noop()
+            .await?
+            .check()
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_sendevent_without_a_name_puts_nothing_on_the_wire() {
     refusal_sends_nothing(|client| async move {

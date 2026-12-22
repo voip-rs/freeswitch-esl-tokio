@@ -514,6 +514,20 @@ mod tests {
         assert!(plain.ends_with("\n\n+OK result\n"));
     }
 
+    /// `raw_body` says the body held did not decode, which a new one makes false.
+    #[test]
+    fn set_body_drops_the_bytes_of_the_body_it_replaces() {
+        let mut event = EslEvent::new();
+        event.set_body("caf\u{FFFD}");
+        event.set_raw_body(b"caf\xE9".to_vec());
+        assert!(event
+            .raw_body()
+            .is_some());
+        event.set_body("tea");
+        assert_eq!(event.body(), Some("tea"));
+        assert_eq!(event.raw_body(), None);
+    }
+
     #[test]
     fn to_plain_format_writes_its_own_content_length_only() {
         for spelling in ["Content-Length", "content-length", "CONTENT-LENGTH"] {
