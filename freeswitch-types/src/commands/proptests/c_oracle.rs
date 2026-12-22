@@ -199,6 +199,15 @@ fn bridges_dial_through_the_c_passes() {
                 &c.expand(rendered.as_bytes())
                     .text,
             );
+            let head = lone_leg_head(&bridge);
+            // Both blocks install on one event, where a name replaces the same name in any case.
+            let own = bytes(head);
+            let mut leading = bytes(bridge.variables());
+            leading.retain(|(key, _)| {
+                !own.iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case(key))
+            });
+            leading.extend(own);
             let want: Vec<Vec<LegRead>> = bridge
                 .groups()
                 .iter()
@@ -207,7 +216,11 @@ fn bridges_dial_through_the_c_passes() {
                         .iter()
                         .map(|endpoint| {
                             (
-                                bytes(endpoint.variables()),
+                                bytes(
+                                    endpoint
+                                        .variables()
+                                        .filter(|_| head.is_none()),
+                                ),
                                 Some(
                                     endpoint
                                         .module_text()
@@ -240,7 +253,7 @@ fn bridges_dial_through_the_c_passes() {
                 .collect();
             prop_assert_eq!(
                 (&thread.failure, &thread.pairs, &got),
-                (&None, &bytes(bridge.variables()), &want),
+                (&None, &leading, &want),
                 "{:?}",
                 rendered
             );

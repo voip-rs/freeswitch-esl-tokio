@@ -1127,6 +1127,65 @@ mod tests {
         assert!(broken.is_empty(), "{broken:#?}");
     }
 
+    fn leg_with(scope: VariablesType) -> Endpoint {
+        LoopbackEndpoint::new("9199")
+            .unwrap()
+            .with_variables(Variables::from_pairs(scope, [("k", "v")]).unwrap())
+            .into()
+    }
+
+    /// The switch reads only `[]` on a leg: a `{}` or `<>` block ahead of the first leg spreads to
+    /// every leg, and on a later one it is endpoint text.
+    #[test]
+    fn a_leg_block_that_is_not_channel_scope_is_refused() {
+        let mut accepted = Vec::new();
+        for scope in [VariablesType::Default, VariablesType::Enterprise] {
+            for groups in [
+                vec![vec![leg_with(scope), loopbacks(1).remove(0)]],
+                vec![vec![loopbacks(1).remove(0), leg_with(scope)]],
+                vec![loopbacks(1), vec![leg_with(scope)]],
+                vec![vec![leg_with(scope)], loopbacks(1)],
+            ] {
+                let built = BridgeDialString::new(groups.clone()).map_err(|e| e.to_string());
+                let loaded = serde_json::from_value::<BridgeDialString>(
+                    serde_json::json!({ "groups": groups }),
+                )
+                .map_err(|e| e.to_string());
+                for refused in [built, loaded] {
+                    match refused {
+                        Err(shown) if shown.contains("scope: channel") => {}
+                        other => accepted.push(format!("{scope:?} {groups:?}: {other:?}")),
+                    }
+                }
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:#?}");
+    }
+
+    /// The only leg's block heads the dial string, where the switch reads any scope, but no `<>`
+    /// after a `{}`.
+    #[test]
+    fn a_lone_leg_keeps_its_block_unless_a_default_block_precedes_an_enterprise_one() {
+        use VariablesType::{Default, Enterprise};
+        for (global, leg, delivered) in [
+            (None, Default, true),
+            (None, Enterprise, true),
+            (Some(Default), Default, true),
+            (Some(Enterprise), Default, true),
+            (Some(Enterprise), Enterprise, true),
+            (Some(Default), Enterprise, false),
+        ] {
+            let bridge = BridgeDialString::new(vec![vec![leg_with(leg)]]).unwrap();
+            let built = match global {
+                Some(scope) => {
+                    bridge.with_variables(Variables::from_pairs(scope, [("g", "1")]).unwrap())
+                }
+                None => Ok(bridge),
+            };
+            assert_eq!(built.is_ok(), delivered, "{global:?} {leg:?}: {built:?}");
+        }
+    }
+
     /// Config load reads the global block through the same check as the builder.
     #[cfg(feature = "serde")]
     #[test]

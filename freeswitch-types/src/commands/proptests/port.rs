@@ -224,9 +224,18 @@ proptest! {
         }
         let rendered = bridge.render(BlockParse::MEASURED);
         let parsed = BridgeDialString::parse_for(&rendered, BlockParse::MEASURED);
+        let mut built = bridge_view(&bridge);
+        if lone_leg_head(&bridge).is_some() {
+            // Parse takes one leading block, so the leg's reads as the bridge's own.
+            if bridge.variables().is_some() {
+                prop_assert!(parsed.is_err());
+                return Ok(());
+            }
+            built.0 = built.1[0][0].1.take();
+        }
         prop_assert_eq!(
             parsed.as_ref().map(bridge_view),
-            Ok(bridge_view(&bridge)),
+            Ok(built),
             "rendered {:?}",
             rendered
         );

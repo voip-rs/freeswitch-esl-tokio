@@ -471,8 +471,8 @@ fn views(list: &FlattenedDialString, keys: &[LegView]) -> Vec<LegView> {
         .collect()
 }
 
-/// A block's separator and entries, before `build_vars` names its scope.
-type BlockSpec = (Option<char>, Vec<Entry>);
+/// A block's scope, separator and entries.
+type BlockSpec = (VariablesType, Option<char>, Vec<Entry>);
 
 #[derive(Debug, Clone)]
 struct BridgeSpec {
@@ -481,17 +481,22 @@ struct BridgeSpec {
 }
 
 fn bridge_spec() -> impl Strategy<Value = BridgeSpec> {
-    let block = || (block_separator(), entries(1..3));
-    let endpoint = (built_endpoint(), option::of(block()));
-    (option::of(block()), vec(vec(endpoint, 1..3), 1..3))
+    let block = |scope| (scope, block_separator(), entries(1..3));
+    let head = select(&[VariablesType::Default, VariablesType::Enterprise][..]);
+    let leg = prop_oneof![3 => Just(VariablesType::Channel), 1 => scope()];
+    let endpoint = (built_endpoint(), option::of(block(leg.boxed())));
+    (
+        option::of(block(head.boxed())),
+        vec(vec(endpoint, 1..3), 1..3),
+    )
         .prop_map(|(global, groups)| BridgeSpec { global, groups })
 }
 
 /// The bridge the spec describes, or `None` where a builder refuses a field or separator or a
 /// field is left to the switch's expansion.
 fn build_bridge(spec: &BridgeSpec) -> Option<BridgeDialString> {
-    let block = |scope, (sep, values): &BlockSpec| {
-        build_vars(scope, "v", values, *sep).filter(|vars| !left_to_the_switch(vars))
+    let block = |prefix, (scope, sep, values): &BlockSpec| {
+        build_vars(*scope, prefix, values, *sep).filter(|vars| !left_to_the_switch(vars))
     };
     let mut groups = Vec::new();
     for group in &spec.groups {
@@ -506,7 +511,7 @@ fn build_bridge(spec: &BridgeSpec) -> Option<BridgeDialString> {
             let mut endpoint = bare.clone();
             if let Some(vars) = vars {
                 endpoint
-                    .set_variables(Some(block(VariablesType::Channel, vars)?))
+                    .set_variables(Some(block("v", vars)?))
                     .ok()?;
             }
             endpoints.push(endpoint);
@@ -516,7 +521,7 @@ fn build_bridge(spec: &BridgeSpec) -> Option<BridgeDialString> {
     let bridge = BridgeDialString::new(groups).ok()?;
     Some(match &spec.global {
         Some(vars) => bridge
-            .with_variables(block(VariablesType::Default, vars)?)
+            .with_variables(block("g", vars)?)
             .ok()?,
         None => bridge,
     })
@@ -526,6 +531,17 @@ fn config_refuses_bridge(bridge: &BridgeDialString) -> bool {
     serde_json::to_value(bridge)
         .and_then(serde_json::from_value::<BridgeDialString>)
         .is_err()
+}
+
+/// The block a bridge's only leg heads the dial string with, `{}` or `<>`, which the switch reads
+/// as the bridge's own.
+fn lone_leg_head(bridge: &BridgeDialString) -> Option<&Variables> {
+    match bridge.groups() {
+        [group] if group.len() == 1 => group[0]
+            .variables()
+            .filter(|vars| !vars.is_empty() && vars.scope() != VariablesType::Channel),
+        _ => None,
+    }
 }
 
 type ScopedPairs = Option<(VariablesType, Vec<(String, String)>)>;
