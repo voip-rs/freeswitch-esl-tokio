@@ -45,6 +45,9 @@ impl std::error::Error for SdpCodecError {
 }
 
 /// Failures building or parsing a FreeSWITCH codec-string entry.
+///
+/// `Display` names a rejected name, module name or fmtp by its field and length, since the SDP
+/// builders reach these with what a peer sent; the value is on the variant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CodecStringError {
@@ -207,19 +210,25 @@ impl fmt::Display for CodecStringError {
         match self {
             Self::AtInFmtp(v) => write!(
                 f,
-                "format-parameter value {v:?} contains '@': the '@' split precedes the '~' \
-                 split, so it would be read as a qualifier rather than fmtp content"
+                "format-parameter value ({} bytes) contains '@': the '@' split precedes the \
+                 '~' split, so it would be read as a qualifier rather than fmtp content",
+                v.len()
             ),
             Self::DotInFmtpWithoutModule(v) => write!(
                 f,
-                "format-parameter value {v:?} contains '.' with no module prefix: the first \
-                 dot becomes the module-name boundary and the codec would be silently dropped"
+                "format-parameter value ({} bytes) contains '.' with no module prefix: the \
+                 first dot becomes the module-name boundary and the codec would be silently \
+                 dropped",
+                v.len()
             ),
-            Self::InvalidCodecName(v) => write!(f, "invalid or empty codec name: {v:?}"),
+            Self::InvalidCodecName(v) => {
+                write!(f, "invalid or empty codec name ({} bytes)", v.len())
+            }
             Self::WireInjection { field, value } => write!(
                 f,
-                "field {field:?} contains a line break or a NUL in value {value:?}: \
-                 it would end the ESL command or the switch's string early"
+                "field {field:?} ({} bytes) contains a line break or a NUL: it would end \
+                 the ESL command or the switch's string early",
+                value.len()
             ),
             Self::QualifierParseError { raw, reason } => write!(
                 f,
@@ -227,9 +236,10 @@ impl fmt::Display for CodecStringError {
             ),
             Self::InvalidCharInName { field, ch, value } => write!(
                 f,
-                "field {field:?} value {value:?} contains {ch:?}: names and module names \
-                 are emitted unescaped, so grammar delimiters (`,`, `@`, `~`, `.`, `'`, \
-                 `\\`, whitespace) would corrupt the codec-string on re-parse"
+                "field {field:?} ({} bytes) contains {ch:?}: names and module names are \
+                 emitted unescaped, so grammar delimiters (`,`, `@`, `~`, `.`, `'`, `\\`, \
+                 whitespace) would corrupt the codec-string on re-parse",
+                value.len()
             ),
             Self::MultipleEntries(v) => write!(
                 f,
@@ -243,8 +253,9 @@ impl fmt::Display for CodecStringError {
             ),
             Self::SeparatorHead { field, value } => write!(
                 f,
-                "field {field:?} value {value:?} opens with '^^', which the switch reads \
-                 as naming the codec string's separator"
+                "field {field:?} ({} bytes) opens with '^^', which the switch reads as \
+                 naming the codec string's separator",
+                value.len()
             ),
             Self::EmptyModname => f.write_str("the module name is empty"),
         }
@@ -496,7 +507,9 @@ impl fmt::Display for SdpWarning {
             ),
             Self::CodecStringQualifier { raw, reason } => write!(
                 f,
-                "codec-string qualifier {raw:?} skipped during lenient parse: {reason}"
+                "a codec-string qualifier ({} bytes) was skipped during lenient parse: \
+                 {reason}",
+                raw.len()
             ),
             Self::FmtpUnrepresentable {
                 codec_name,
