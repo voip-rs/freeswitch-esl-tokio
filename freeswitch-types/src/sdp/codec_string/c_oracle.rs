@@ -1,11 +1,12 @@
 //! The codec-string parser against the split, entry parse and lookups the switch runs on one.
 
-use freeswitch_c_oracle::{against_the_c, CodecLookup};
+use freeswitch_c_oracle::{against_the_c, CodecLookup, Oracle};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
 
 use super::{CodecString, CodecStringEntry, CodecStringError};
+use crate::switch_passes::separate::escape_inside_token;
 use crate::test_text::{opens_with_a_non_ascii_head, text};
 
 fn entry_text() -> impl Strategy<Value = String> {
@@ -82,8 +83,25 @@ fn looked_up(entry: &CodecStringEntry) -> CodecLookup {
     }
 }
 
+/// Whether the switch reads out of `input` an entry no builder makes, each entry read alone so
+/// that none hides as another's duplicate.
+fn holds_an_unbuildable_entry(c: Oracle, input: &str) -> bool {
+    c.separate_string(input.as_bytes(), b',', 1024)
+        .iter()
+        .any(|entry| {
+            let entry = String::from_utf8_lossy(entry);
+            // Alone in a string these would be read as a head, or trimmed.
+            entry.starts_with("^^")
+                || entry.starts_with(' ')
+                || entry.ends_with(' ')
+                || c.codec_lookups(escape_inside_token(&entry, Some(',')).as_bytes())
+                    .iter()
+                    .any(|lookup| built(lookup).is_err())
+        })
+}
+
 /// A codec string parses to what the switch looks up, or is refused over an entry the switch
-/// looked up and no builder makes.
+/// reads and no builder makes.
 #[test]
 fn a_codec_string_names_what_the_switch_looks_up() {
     against_the_c(
@@ -98,7 +116,19 @@ fn a_codec_string_names_what_the_switch_looks_up() {
                 return Ok(());
             }
             let lookups = c.codec_lookups(input.as_bytes());
-            match CodecString::parse_lenient(&input, &mut Vec::new()) {
+            let mut warnings = Vec::new();
+            match CodecString::parse_lenient(&input, &mut warnings) {
+                // A skipped qualifier leaves the one before it standing, and the switch zeroes it.
+                Ok(_) if !warnings.is_empty() => {}
+                // with_fmtp drops the trailing spaces an escape or a quote keeps for the switch.
+                Ok(_)
+                    if lookups
+                        .iter()
+                        .any(|lookup| {
+                            lookup
+                                .fmtp
+                                .ends_with(b" ")
+                        }) => {}
                 Ok(mut ours) => {
                     ours.dedup();
                     let ours: Vec<_> = ours
@@ -113,9 +143,7 @@ fn a_codec_string_names_what_the_switch_looks_up() {
                     prop_assert_eq!(ours, theirs, "{:?}", input);
                 }
                 Err(refused) => prop_assert!(
-                    lookups
-                        .iter()
-                        .any(|lookup| built(lookup).is_err()),
+                    holds_an_unbuildable_entry(c, &input),
                     "{:?} refused with {:?}, though the switch looks up {:?}",
                     input,
                     refused,

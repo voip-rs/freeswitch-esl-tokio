@@ -62,12 +62,14 @@ pub enum CodecStringError {
     DotInFmtpWithoutModule(String),
     /// The codec name is empty or otherwise invalid.
     InvalidCodecName(String),
-    /// A codec name or field contains `\n` or `\r`.
+    /// A codec name, field or whole codec string contains `\n`, `\r` or a NUL.
     ///
     /// ESL is a text protocol terminated by `\n\n`; any user-provided string
     /// reaching the wire without validation can inject arbitrary ESL commands.
+    /// A NUL ends the string for the switch, which drops what follows it.
     WireInjection {
-        /// Name of the field that contained the invalid character.
+        /// Name of the field that contained the invalid character, `"codec string"`
+        /// for one being parsed.
         field: String,
         /// The value that triggered the error.
         value: String,
@@ -118,9 +120,33 @@ pub enum CodecStringError {
         /// The cap, [`CodecString::MAX_SWITCH_ENTRIES`](super::codec_string::CodecString::MAX_SWITCH_ENTRIES).
         limit: usize,
     },
+    /// A codec name or module name opens with `^^`.
+    ///
+    /// `switch_separate_string` reads a `^^` opening the codec string as naming the
+    /// separator in the character after it, so as the first entry this one would
+    /// re-delimit the whole string.
+    SeparatorHead {
+        /// Name of the field (`"name"` or `"modname"`).
+        field: String,
+        /// The full value.
+        value: String,
+    },
+    /// The module name is empty.
+    ///
+    /// The switch looks an empty module name up like any other, finds none and drops
+    /// the entry with no log.
+    EmptyModname,
 }
 
 impl CodecStringError {
+    /// Construct a [`SeparatorHead`](CodecStringError::SeparatorHead) error.
+    pub(crate) fn separator_head(field: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::SeparatorHead {
+            field: field.into(),
+            value: value.into(),
+        }
+    }
+
     /// Construct an [`AtInFmtp`](CodecStringError::AtInFmtp) error.
     pub(crate) fn at_in_fmtp(value: impl Into<String>) -> Self {
         Self::AtInFmtp(value.into())
@@ -192,8 +218,8 @@ impl fmt::Display for CodecStringError {
             Self::InvalidCodecName(v) => write!(f, "invalid or empty codec name: {v:?}"),
             Self::WireInjection { field, value } => write!(
                 f,
-                "field {field:?} contains '\\n' or '\\r' in value {value:?}: \
-                 newline/CR in ESL wire data can inject arbitrary commands"
+                "field {field:?} contains a line break or a NUL in value {value:?}: \
+                 it would end the ESL command or the switch's string early"
             ),
             Self::QualifierParseError { raw, reason } => write!(
                 f,
@@ -215,6 +241,12 @@ impl fmt::Display for CodecStringError {
                 "{entries} codec-string entries exceeds the {limit} FreeSWITCH parses; \
                  the rest would be dropped with no log"
             ),
+            Self::SeparatorHead { field, value } => write!(
+                f,
+                "field {field:?} value {value:?} opens with '^^', which the switch reads \
+                 as naming the codec string's separator"
+            ),
+            Self::EmptyModname => f.write_str("the module name is empty"),
         }
     }
 }
@@ -590,7 +622,7 @@ mod tests {
     fn codec_string_error_wire_injection() {
         let e = CodecStringError::wire_injection("name", "bad\ncodec");
         let msg = e.to_string();
-        assert!(msg.contains("\\n") || msg.contains("newline"));
+        assert!(msg.contains("line break"));
         assert!(msg.contains("name"));
     }
 

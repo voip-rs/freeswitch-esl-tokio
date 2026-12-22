@@ -5,7 +5,7 @@
 
 use crate::sdp::error::{CodecStringError, SdpWarning};
 use crate::sdp::num::atoi_prefix;
-use crate::switch_passes::separate::separate_string_char_delim;
+use crate::switch_passes::separate::separate_string;
 
 use super::entry::CodecStringEntry;
 use super::CodecString;
@@ -16,7 +16,7 @@ pub(super) fn parse_codec_string_inner(
     s: &str,
     mut warnings: Option<&mut Vec<SdpWarning>>,
 ) -> Result<CodecString, CodecStringError> {
-    let tokens = split_codec_string(s);
+    let tokens = split_codec_string(s)?;
     if tokens.len() > CodecString::MAX_SWITCH_ENTRIES {
         match warnings.as_deref_mut() {
             None => {
@@ -61,9 +61,15 @@ pub(super) fn normalize_fmtp_trailing_space(fmtp: String) -> String {
 /// What separates codec-string entries.
 pub(super) const ENTRY_DELIMITER: char = ',';
 
-/// Split a codec string into cleaned entry tokens, as `switch_separate_string(…, ',', …)` does.
-pub(super) fn split_codec_string(s: &str) -> Vec<String> {
-    separate_string_char_delim(s, ENTRY_DELIMITER)
+/// Split a codec string into cleaned entry tokens, as `switch_separate_string(…, ',', …)` does,
+/// a `^^` head naming another separator included.
+///
+/// A NUL, where the switch's string ends, is [`CodecStringError::WireInjection`].
+pub(super) fn split_codec_string(s: &str) -> Result<Vec<String>, CodecStringError> {
+    if s.contains('\0') {
+        return Err(CodecStringError::wire_injection("codec string", s));
+    }
+    Ok(separate_string(s, ENTRY_DELIMITER))
 }
 
 /// Parse one codec-string entry token (after comma-splitting and unescaping).

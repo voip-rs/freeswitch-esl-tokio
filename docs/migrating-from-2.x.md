@@ -177,6 +177,10 @@ let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
 | static payload types 1, 2 and 19 were unmapped | named `1016`, `G721` and `CN` (comfort noise, beside the non-codec payloads) from sofia's well-known table |
 | an `m=` line repeating a payload type gave every repeat the type's `a=rtpmap` and `a=fmtp` | only the first entry takes them; a repeat keeps its static name or stays unmapped |
 | an `a=rtpmap` channel count had to be a number with nothing after it | everything after the rate's `/` is read with `atoi`, as the switch reads it: `opus/48000/2 x` has 2 channels, `L16/8000/` has 0. A count past `u32::MAX`, where `atoi` is undefined, is 0 with `SdpWarning::RtpmapChannelsOverflow { offset }` |
+| a codec name or module name opening with `^^` was accepted (`a=rtpmap:96 ^^1x/8000`) | refused with `CodecStringError::SeparatorHead`: as the string's first entry the switch reads it as naming the separator and splits every entry on it. Lenient `audio_codec_string` / `video_codec_string` skip that codec with `SdpWarning::CodecNameUnrepresentable` |
+| `"^^:PCMU:PCMA".parse::<CodecString>()` split on commas, with `^^:` in the first name | splits on the separator the `^^` head names, as the switch does; `Display` writes the string back with commas |
+| a NUL was accepted in a codec name, module name or fmtp, and a parsed codec string ended at one | refused with `CodecStringError::WireInjection`, in strict and lenient parses alike |
+| an empty module name was accepted (`.PCMU`) | refused with `CodecStringError::EmptyModname`: the switch finds no such module and drops the entry with no log |
 
 ## Client
 

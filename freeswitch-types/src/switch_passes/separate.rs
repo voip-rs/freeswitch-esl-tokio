@@ -102,7 +102,6 @@ pub(crate) fn char_delim(text: &[Traced], delim: char, limit: usize) -> Cut {
 /// `separate_string_blank_delim` before its cleanup, keeping at most `limit` tokens. A quote
 /// toggles with no lookahead, and a run of spaces is one separator. A NUL ends the scan, unless a
 /// backslash before it steps over it.
-#[cfg(feature = "esl")]
 pub(crate) fn blank_delim(text: &[Traced], limit: usize) -> Cut {
     enum State {
         Start,
@@ -115,7 +114,9 @@ pub(crate) fn blank_delim(text: &[Traced], limit: usize) -> Cut {
     let mut state = State::Start;
     let mut begin = 0;
     let mut inside_quotes = false;
+    #[cfg(feature = "esl")]
     let mut held_delimiter = false;
+    #[cfg(feature = "esl")]
     let mut delimiters = 0;
     let mut stop = text.len();
     let mut i = 0;
@@ -145,10 +146,16 @@ pub(crate) fn blank_delim(text: &[Traced], limit: usize) -> Cut {
                     inside_quotes = !inside_quotes;
                 } else if c == ' ' && !inside_quotes {
                     spans.push(begin..i);
-                    delimiters += 1;
                     state = State::SkipEndingSpace;
+                    #[cfg(feature = "esl")]
+                    {
+                        delimiters += 1;
+                    }
                 } else if c == ' ' {
-                    held_delimiter = true;
+                    #[cfg(feature = "esl")]
+                    {
+                        held_delimiter = true;
+                    }
                 }
                 i += 1;
             }
@@ -159,8 +166,11 @@ pub(crate) fn blank_delim(text: &[Traced], limit: usize) -> Cut {
     }
     Cut {
         spans,
+        #[cfg(feature = "esl")]
         held_delimiter,
+        #[cfg(feature = "esl")]
         open_quote: inside_quotes,
+        #[cfg(feature = "esl")]
         delimiters,
     }
 }
@@ -245,7 +255,6 @@ fn cleanup_written(raw: &[Traced], delim: Option<char>) -> (Vec<Traced>, Option<
 }
 
 /// What the `^^` head opening a `switch_separate_string` argument names.
-#[cfg(feature = "esl")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Head {
     /// `^^`, the separator picked over the one given, and at least one byte after it.
@@ -258,7 +267,6 @@ pub(crate) enum Head {
 }
 
 /// The `^^` head of `text`, read as far as its first NUL.
-#[cfg(feature = "esl")]
 pub(crate) fn argument_head(text: &[Traced]) -> Head {
     let at = |index: usize| {
         text.get(index)
@@ -644,14 +652,23 @@ pub(crate) fn separate_string_string(text: &[Traced], delim: &str, limit: usize)
     }
 }
 
-/// `separate_string_char_delim` on a non-space `delim`, each token through [`cleanup`].
+/// `switch_separate_string` keeping every token, each through [`cleanup`]. A
+/// [`Head::Unreadable`] stays on the first token.
 #[cfg(feature = "sdp")]
-pub(crate) fn separate_string_char_delim(s: &str, delim: char) -> Vec<String> {
+pub(crate) fn separate_string(s: &str, delim: char) -> Vec<String> {
     let text = trace(s);
-    char_delim(&text, delim, usize::MAX)
-        .spans
+    let (text, delim) = match argument_head(&text) {
+        Head::Picked(picked) => (&text[3..], picked),
+        Head::Unreadable | Head::Absent => (&text[..], delim),
+    };
+    let cut = match delim {
+        ' ' => blank_delim(text, usize::MAX),
+        delim => char_delim(text, delim, usize::MAX),
+    };
+    let cleanup_delim = (delim != ' ').then_some(delim);
+    cut.spans
         .into_iter()
-        .map(|span| untrace(&cleanup(&text[span], Some(delim))))
+        .map(|span| untrace(&cleanup(&text[span], cleanup_delim)))
         .collect()
 }
 
@@ -715,7 +732,7 @@ mod tests {
     fn odd_quote_count_before_comma_still_splits() {
         // A quote toggles only with a partner ahead, so a third, unpaired one
         // leaves the comma free to split.
-        let tokens = separate_string_char_delim("a'b'c'd,PCMA", ',');
+        let tokens = separate_string("a'b'c'd,PCMA", ',');
         assert_eq!(tokens.len(), 2);
         assert_eq!(tokens[1], "PCMA");
     }
@@ -723,7 +740,7 @@ mod tests {
     #[test]
     fn escape_of_delimiter_follows_the_delimiter() {
         assert_eq!(
-            separate_string_char_delim(r"a\|b|c\,d", '|'),
+            separate_string(r"a\|b|c\,d", '|'),
             vec!["a|b".to_string(), r"c\,d".to_string()]
         );
     }

@@ -478,7 +478,8 @@ fn unrepresentable_reason(e: &CodecStringError) -> &'static str {
         CodecStringError::DotInFmtpWithoutModule(_) => {
             "contains '.' with no module prefix, which the modname split takes first"
         }
-        CodecStringError::WireInjection { .. } => "contains a newline or a carriage return",
+        CodecStringError::WireInjection { .. } => "contains a line break or a NUL",
+        CodecStringError::SeparatorHead { .. } => "opens with '^^', which names a separator",
         CodecStringError::InvalidCharInName { .. } => "contains a codec-string grammar delimiter",
         CodecStringError::InvalidCodecName(_) => "is empty",
         _ => "has no representation in the codec-string grammar",

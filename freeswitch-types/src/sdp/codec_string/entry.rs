@@ -24,18 +24,31 @@ fn check_name_grammar(value: &str) -> Option<char> {
         .find(|&c| matches!(c, ',' | '@' | '~' | '.' | '\'' | '\\') || c.is_ascii_whitespace())
 }
 
-/// Validate a codec name: non-empty, no `\n`/`\r`, no grammar delimiter.
+/// Whether `value` holds a byte that ends the ESL command or the switch's string.
+fn breaks_the_wire(value: &str) -> bool {
+    value.contains(['\n', '\r', '\0'])
+}
+
+/// Refuse what neither a codec name nor a module name can hold: `\n`, `\r`, NUL, a leading `^^`,
+/// a grammar delimiter.
+fn validate_name_text(field: &'static str, value: String) -> Result<String, CodecStringError> {
+    if breaks_the_wire(&value) {
+        return Err(CodecStringError::wire_injection(field, value));
+    }
+    if value.starts_with("^^") {
+        return Err(CodecStringError::separator_head(field, value));
+    }
+    match check_name_grammar(&value) {
+        Some(ch) => Err(CodecStringError::invalid_char_in_name(field, ch, value)),
+        None => Ok(value),
+    }
+}
+
 fn validate_name(name: String) -> Result<String, CodecStringError> {
     if name.is_empty() {
         return Err(CodecStringError::invalid_codec_name(name));
     }
-    if name.contains('\n') || name.contains('\r') {
-        return Err(CodecStringError::wire_injection("name", name));
-    }
-    match check_name_grammar(&name) {
-        Some(ch) => Err(CodecStringError::invalid_char_in_name("name", ch, name)),
-        None => Ok(name),
-    }
+    validate_name_text("name", name)
 }
 
 /// A single entry in a FreeSWITCH codec string.
@@ -58,7 +71,8 @@ impl CodecStringEntry {
     /// Create a new entry with the given codec name.
     ///
     /// Returns [`CodecStringError::InvalidCodecName`] if the name is empty,
-    /// [`CodecStringError::WireInjection`] if it contains `\n` or `\r`, or
+    /// [`CodecStringError::WireInjection`] if it contains `\n`, `\r` or NUL,
+    /// [`CodecStringError::SeparatorHead`] if it opens with `^^`, or
     /// [`CodecStringError::InvalidCharInName`] if it contains any codec-string
     /// grammar delimiter (`,` `@` `~` `.` `'` `\` or ASCII whitespace).
     pub fn new(name: impl Into<String>) -> Result<Self, CodecStringError> {
@@ -75,8 +89,8 @@ impl CodecStringEntry {
 
     /// Set the module prefix (e.g. `"mod_opus"`).
     ///
-    /// Returns [`CodecStringError::WireInjection`] if the value contains `\n` or `\r`,
-    /// or [`CodecStringError::InvalidCharInName`] if it contains a grammar delimiter.
+    /// Returns [`CodecStringError::EmptyModname`] if the value is empty, and otherwise
+    /// refuses what [`new`](Self::new) refuses in a codec name.
     pub fn with_module(mut self, modname: impl Into<String>) -> Result<Self, CodecStringError> {
         self.set_module(modname)?;
         Ok(self)
@@ -91,7 +105,8 @@ impl CodecStringEntry {
     /// - [`CodecStringError::DotInFmtpWithoutModule`] — a `.` in fmtp without a
     ///   module prefix becomes the module-name boundary; the codec is silently
     ///   dropped. Set the module prefix first with [`with_module`](Self::with_module).
-    /// - [`CodecStringError::WireInjection`] — `\n` or `\r` can inject ESL commands.
+    /// - [`CodecStringError::WireInjection`] — `\n` and `\r` can inject ESL commands, and a
+    ///   NUL ends the string for the switch.
     pub fn with_fmtp(mut self, fmtp: impl Into<String>) -> Result<Self, CodecStringError> {
         self.set_fmtp(fmtp)?;
         Ok(self)
@@ -191,9 +206,7 @@ impl CodecStringEntry {
 
     /// Set or replace the codec encoding name.
     ///
-    /// Returns [`CodecStringError::InvalidCodecName`] if empty,
-    /// [`CodecStringError::WireInjection`] if the value contains `\n` or `\r`, or
-    /// [`CodecStringError::InvalidCharInName`] if it contains a grammar delimiter.
+    /// Returns the same errors as [`new`](Self::new).
     pub fn set_name(&mut self, name: impl Into<String>) -> Result<(), CodecStringError> {
         self.name = validate_name(name.into())?;
         Ok(())
@@ -201,19 +214,13 @@ impl CodecStringEntry {
 
     /// Set or replace the module prefix.
     ///
-    /// Returns [`CodecStringError::WireInjection`] if the value contains `\n` or `\r`,
-    /// or [`CodecStringError::InvalidCharInName`] if it contains a grammar delimiter.
+    /// Returns the same errors as [`with_module`](Self::with_module).
     pub fn set_module(&mut self, modname: impl Into<String>) -> Result<(), CodecStringError> {
         let modname = modname.into();
-        if modname.contains('\n') || modname.contains('\r') {
-            return Err(CodecStringError::wire_injection("modname", modname));
+        if modname.is_empty() {
+            return Err(CodecStringError::EmptyModname);
         }
-        if let Some(ch) = check_name_grammar(&modname) {
-            return Err(CodecStringError::invalid_char_in_name(
-                "modname", ch, modname,
-            ));
-        }
-        self.modname = Some(modname);
+        self.modname = Some(validate_name_text("modname", modname)?);
         Ok(())
     }
 
@@ -222,7 +229,7 @@ impl CodecStringEntry {
     /// Returns the same errors as [`with_fmtp`](Self::with_fmtp).
     pub fn set_fmtp(&mut self, fmtp: impl Into<String>) -> Result<(), CodecStringError> {
         let fmtp = normalize_fmtp_trailing_space(fmtp.into());
-        if fmtp.contains('\n') || fmtp.contains('\r') {
+        if breaks_the_wire(&fmtp) {
             return Err(CodecStringError::wire_injection("fmtp", &fmtp));
         }
         if fmtp.contains('@') {
@@ -355,7 +362,7 @@ impl FromStr for CodecStringEntry {
     /// delegates to the same single-entry parser. A top-level (unescaped) comma is
     /// [`CodecStringError::MultipleEntries`], not a silent take-first.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let tokens: Vec<String> = split_codec_string(s)
+        let tokens: Vec<String> = split_codec_string(s)?
             .into_iter()
             .filter(|t| !t.is_empty())
             .collect();
