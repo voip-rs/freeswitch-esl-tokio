@@ -397,6 +397,9 @@ impl EslCommand {
         }
 
         if let Some(body) = event.body() {
+            if let Some(offset) = body.find('\0') {
+                return Err(EslError::NulInEventBody { offset });
+            }
             builder = builder.body(body);
         }
 

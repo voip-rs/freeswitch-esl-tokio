@@ -349,6 +349,14 @@ pub enum EslError {
         #[source]
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
+
+    /// A NUL in the body of a `sendevent` or `sendmsg`, where the switch ends
+    /// it. A line break is legal there. Nothing was sent.
+    #[error("event body holds a NUL at byte {offset}")]
+    NulInEventBody {
+        /// Position of the first one.
+        offset: usize,
+    },
 }
 
 fn reply_content_type(response: &EslResponse) -> &str {
@@ -532,6 +540,7 @@ impl EslError {
             EslError::SecondsOutOfRange { .. } => false,
             #[cfg(unix)]
             EslError::ReexecReaderLost { .. } => false,
+            EslError::NulInEventBody { .. } => false,
         }
     }
 
@@ -593,6 +602,7 @@ impl EslError {
             EslError::SecondsOutOfRange { .. } => false,
             #[cfg(unix)]
             EslError::ReexecReaderLost { .. } => true,
+            EslError::NulInEventBody { .. } => false,
         }
     }
 
