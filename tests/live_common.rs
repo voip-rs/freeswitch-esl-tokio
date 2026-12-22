@@ -470,7 +470,7 @@ pub async fn channel_exists(client: &EslClient, uuid: &str) -> bool {
 /// that into `None` too would let an assertion expecting an unset variable pass
 /// against a channel that had already gone away.
 pub async fn getvar(client: &EslClient, uuid: &str, name: &str) -> Option<String> {
-    let cmd = UuidGetVar::new(uuid, name);
+    let cmd = UuidGetVar::new(uuid, name).expect("a variable name");
     let resp = client
         .api(&cmd.to_string())
         .await

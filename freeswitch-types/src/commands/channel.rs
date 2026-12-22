@@ -3,24 +3,29 @@
 use std::fmt;
 
 use crate::channel::HangupCause;
+use crate::commands::argument::{
+    check_field, check_fields, survives_api_line, CommandArgumentError, CommandField, Position,
+    TransferLine,
+};
 use crate::commands::originate::DialplanType;
-use crate::commands::transfer::{check_fields, TransferArgumentError, TransferField, TransferLine};
-use crate::commands::variables::check_header_value;
-use crate::commands::variables::UndeliverableVariable;
-use crate::switch_passes::api_argument::quote_for_uuid_setvar;
+use crate::commands::variables::{check_header_value, UndeliverableVariable, VariableFault};
+use crate::switch_passes::api_argument::{quote_for_uuid_setvar, STRIPPED_WHITESPACE};
 
 /// Answer a channel: `uuid_answer <uuid>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct UuidAnswer {
-    /// Channel UUID.
-    pub uuid: String,
+    uuid: String,
 }
 
 impl UuidAnswer {
     /// Create a new uuid_answer command.
     pub fn new(uuid: impl Into<String>) -> Self {
         Self { uuid: uuid.into() }
+    }
+
+    /// Channel UUID.
+    pub fn uuid(&self) -> &str {
+        &self.uuid
     }
 }
 
@@ -32,12 +37,9 @@ impl fmt::Display for UuidAnswer {
 
 /// Bridge two channels: `uuid_bridge <uuid> <other_uuid>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct UuidBridge {
-    /// Channel UUID.
-    pub uuid: String,
-    /// UUID of the channel to bridge to.
-    pub other: String,
+    uuid: String,
+    other: String,
 }
 
 impl UuidBridge {
@@ -47,6 +49,16 @@ impl UuidBridge {
             uuid: uuid.into(),
             other: other.into(),
         }
+    }
+
+    /// Channel UUID.
+    pub fn uuid(&self) -> &str {
+        &self.uuid
+    }
+
+    /// UUID of the channel to bridge to.
+    pub fn other(&self) -> &str {
+        &self.other
     }
 }
 
@@ -60,21 +72,37 @@ impl fmt::Display for UuidBridge {
 ///
 /// Sends a SIP REFER to the endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct UuidDeflect {
-    /// Channel UUID.
-    pub uuid: String,
-    /// SIP URI to redirect to (e.g. `sip:user@host`).
-    pub uri: String,
+    uuid: String,
+    uri: String,
 }
 
 impl UuidDeflect {
     /// Create a new uuid_deflect command.
-    pub fn new(uuid: impl Into<String>, uri: impl Into<String>) -> Self {
-        Self {
+    ///
+    /// The switch takes everything after the UUID as the URI, so only an empty one, or one ending
+    /// in whitespace, which it strips, is refused.
+    pub fn new(
+        uuid: impl Into<String>,
+        uri: impl Into<String>,
+    ) -> Result<Self, CommandArgumentError> {
+        let uri = uri.into();
+        let survives = !uri.is_empty() && !uri.ends_with(STRIPPED_WHITESPACE);
+        check_field(CommandField::Uri, &uri, survives)?;
+        Ok(Self {
             uuid: uuid.into(),
-            uri: uri.into(),
-        }
+            uri,
+        })
+    }
+
+    /// Channel UUID.
+    pub fn uuid(&self) -> &str {
+        &self.uuid
+    }
+
+    /// SIP URI to redirect to (e.g. `sip:user@host`).
+    pub fn uri(&self) -> &str {
+        &self.uri
     }
 }
 
@@ -154,12 +182,9 @@ impl fmt::Display for UuidHold {
 
 /// Kill a channel: `uuid_kill <uuid> [cause]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct UuidKill {
-    /// Channel UUID.
-    pub uuid: String,
-    /// Hangup cause. If `None`, uses FreeSWITCH default.
-    pub cause: Option<HangupCause>,
+    uuid: String,
+    cause: Option<HangupCause>,
 }
 
 impl UuidKill {
@@ -171,12 +196,20 @@ impl UuidKill {
         }
     }
 
-    /// Kill a channel with a specific hangup cause.
-    pub fn with_cause(uuid: impl Into<String>, cause: HangupCause) -> Self {
-        Self {
-            uuid: uuid.into(),
-            cause: Some(cause),
-        }
+    /// Kill it with this hangup cause.
+    pub fn with_cause(mut self, cause: HangupCause) -> Self {
+        self.cause = Some(cause);
+        self
+    }
+
+    /// Channel UUID.
+    pub fn uuid(&self) -> &str {
+        &self.uuid
+    }
+
+    /// Hangup cause; `None` leaves it to the switch.
+    pub fn cause(&self) -> Option<HangupCause> {
+        self.cause
     }
 }
 
@@ -198,21 +231,45 @@ impl fmt::Display for UuidKill {
 /// [`EslResponse::reply_status()`]: https://docs.rs/freeswitch-esl-tokio/latest/freeswitch_esl_tokio/struct.EslResponse.html#method.reply_status
 /// [`ReplyStatus::Other`]: https://docs.rs/freeswitch-esl-tokio/latest/freeswitch_esl_tokio/enum.ReplyStatus.html#variant.Other
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct UuidGetVar {
-    /// Channel UUID.
-    pub uuid: String,
-    /// Variable name to read.
-    pub key: String,
+    uuid: String,
+    key: String,
+}
+
+/// Refuse a variable name the switch would not read back as itself off a command's line.
+fn check_name(name: &str, survives: bool) -> Result<(), UndeliverableVariable> {
+    match survives {
+        true => Ok(()),
+        false => Err(UndeliverableVariable::in_name(
+            name,
+            VariableFault::Unsplittable,
+        )),
+    }
 }
 
 impl UuidGetVar {
-    /// Create a new uuid_getvar command.
-    pub fn new(uuid: impl Into<String>, key: impl Into<String>) -> Self {
-        Self {
+    /// Create a new uuid_getvar command, refusing a name the switch's split of its line would
+    /// not read back as itself.
+    pub fn new(
+        uuid: impl Into<String>,
+        key: impl Into<String>,
+    ) -> Result<Self, UndeliverableVariable> {
+        let key = key.into();
+        check_name(&key, survives_api_line(&key, Position::Closes))?;
+        Ok(Self {
             uuid: uuid.into(),
-            key: key.into(),
-        }
+            key,
+        })
+    }
+
+    /// Channel UUID.
+    pub fn uuid(&self) -> &str {
+        &self.uuid
+    }
+
+    /// Variable name to read.
+    pub fn key(&self) -> &str {
+        &self.key
     }
 }
 
@@ -234,14 +291,16 @@ pub struct UuidSetVar {
 }
 
 impl UuidSetVar {
-    /// Create a new uuid_setvar command, refusing a value with a control character other than
-    /// tab under a name mod_sofia sends as an outgoing SIP header.
+    /// Create a new uuid_setvar command, refusing a name the switch's split of its line would
+    /// not read back as itself, and a value with a control character other than tab under a name
+    /// mod_sofia sends as an outgoing SIP header.
     pub fn new(
         uuid: impl Into<String>,
         key: impl Into<String>,
         value: impl Into<String>,
     ) -> Result<Self, UndeliverableVariable> {
         let (key, value) = (key.into(), value.into());
+        check_name(&key, survives_api_line(&key, Position::Within))?;
         check_header_value(&key, &value)?;
         Ok(Self {
             uuid: uuid.into(),
@@ -283,14 +342,14 @@ pub struct UuidTransfer {
 
 impl UuidTransfer {
     /// Transfer a channel to a new destination, refusing one the switch would read as
-    /// something else; see [`TransferArgumentError`].
+    /// something else; see [`CommandArgumentError`].
     pub fn new(
         uuid: impl Into<String>,
         destination: impl Into<String>,
-    ) -> Result<Self, TransferArgumentError> {
+    ) -> Result<Self, CommandArgumentError> {
         let destination = destination.into();
         check_fields(
-            &[(TransferField::Extension, &destination)],
+            &[(CommandField::Extension, &destination)],
             TransferLine::UuidTransfer,
         )?;
         Ok(Self {
@@ -301,11 +360,11 @@ impl UuidTransfer {
     }
 
     /// Set the dialplan to use for the transfer, refusing a name the blank split would cut.
-    pub fn with_dialplan(mut self, dialplan: DialplanType) -> Result<Self, TransferArgumentError> {
+    pub fn with_dialplan(mut self, dialplan: DialplanType) -> Result<Self, CommandArgumentError> {
         check_fields(
             &[
-                (TransferField::Extension, &self.destination),
-                (TransferField::Dialplan, dialplan.name()),
+                (CommandField::Extension, &self.destination),
+                (CommandField::Dialplan, dialplan.name()),
             ],
             TransferLine::UuidTransfer,
         )?;
@@ -342,12 +401,9 @@ impl fmt::Display for UuidTransfer {
 
 /// Send DTMF digits to a channel: `uuid_send_dtmf <uuid> <digits>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct UuidSendDtmf {
-    /// Channel UUID.
-    pub uuid: String,
-    /// DTMF digit string (e.g. `"1234#"`).
-    pub dtmf: String,
+    uuid: String,
+    dtmf: String,
 }
 
 impl UuidSendDtmf {
@@ -357,6 +413,16 @@ impl UuidSendDtmf {
             uuid: uuid.into(),
             dtmf: dtmf.into(),
         }
+    }
+
+    /// Channel UUID.
+    pub fn uuid(&self) -> &str {
+        &self.uuid
+    }
+
+    /// DTMF digit string (e.g. `"1234#"`).
+    pub fn dtmf(&self) -> &str {
+        &self.dtmf
     }
 }
 
@@ -374,8 +440,6 @@ mod tests {
     const UUID: &str = "abc12345-6789-0abc-def0-123456789abc";
     const OTHER: &str = "def12345-6789-0abc-def0-123456789abc";
 
-    /// Every type here is `#[non_exhaustive]`, so its constructor is the only
-    /// path an external caller has and the only one worth pinning.
     #[test]
     fn uuid_answer() {
         let cmd = UuidAnswer::new(UUID);
@@ -390,7 +454,7 @@ mod tests {
 
     #[test]
     fn uuid_deflect() {
-        let cmd = UuidDeflect::new(UUID, "sip:user@host");
+        let cmd = UuidDeflect::new(UUID, "sip:user@host").unwrap();
         assert_eq!(
             cmd.to_string(),
             format!("uuid_deflect {} sip:user@host", UUID)
@@ -425,7 +489,7 @@ mod tests {
 
     #[test]
     fn uuid_kill_with_cause() {
-        let cmd = UuidKill::with_cause(UUID, HangupCause::NormalClearing);
+        let cmd = UuidKill::new(UUID).with_cause(HangupCause::NormalClearing);
         assert_eq!(
             cmd.to_string(),
             format!("uuid_kill {} NORMAL_CLEARING", UUID)
@@ -434,7 +498,7 @@ mod tests {
 
     #[test]
     fn uuid_getvar() {
-        let cmd = UuidGetVar::new(UUID, "sip_call_id");
+        let cmd = UuidGetVar::new(UUID, "sip_call_id").unwrap();
         assert_eq!(cmd.to_string(), format!("uuid_getvar {} sip_call_id", UUID));
     }
 

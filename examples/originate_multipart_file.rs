@@ -102,7 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // entry per part, which `MultipartBody` reads back.
     let raw = api_ok(
         &client,
-        &UuidGetVar::new(&uuid, SofiaVariable::SipMultipart.as_str()).to_string(),
+        &UuidGetVar::new(&uuid, SofiaVariable::SipMultipart.as_str())?.to_string(),
     )
     .await?;
     // `uuid_getvar` answers `_undef_` for a variable that is not set.

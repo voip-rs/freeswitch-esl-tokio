@@ -8,7 +8,7 @@ use crate::commands::{
     UndeliverableVariable,
 };
 
-pub use freeswitch_types::commands::{TransferArgumentError, TransferField};
+pub use freeswitch_types::commands::{CommandArgumentError, CommandField};
 
 /// Constructors for common dptools application commands.
 ///
@@ -73,19 +73,19 @@ impl AppCommand {
     /// first, then the caller profile's, with `inline` falling back to `XML`.
     ///
     /// Every `transfer` constructor refuses a field the switch's blank split
-    /// would read as something else; see [`TransferArgumentError`].
-    pub fn transfer(extension: &str) -> Result<EslCommand, TransferArgumentError> {
-        transfer_command(&[(TransferField::Extension, extension)])
+    /// would read as something else; see [`CommandArgumentError`].
+    pub fn transfer(extension: &str) -> Result<EslCommand, CommandArgumentError> {
+        transfer_command(&[(CommandField::Extension, extension)])
     }
 
     /// Transfer the channel to `extension` under `dialplan`, keeping its context.
     pub fn transfer_to_dialplan(
         extension: &str,
         dialplan: DialplanType,
-    ) -> Result<EslCommand, TransferArgumentError> {
+    ) -> Result<EslCommand, CommandArgumentError> {
         transfer_command(&[
-            (TransferField::Extension, extension),
-            (TransferField::Dialplan, dialplan.name()),
+            (CommandField::Extension, extension),
+            (CommandField::Dialplan, dialplan.name()),
         ])
     }
 
@@ -97,16 +97,16 @@ impl AppCommand {
         extension: &str,
         dialplan: DialplanType,
         context: &str,
-    ) -> Result<EslCommand, TransferArgumentError> {
+    ) -> Result<EslCommand, CommandArgumentError> {
         transfer_command(&[
-            (TransferField::Extension, extension),
-            (TransferField::Dialplan, dialplan.name()),
-            (TransferField::Context, context),
+            (CommandField::Extension, extension),
+            (CommandField::Dialplan, dialplan.name()),
+            (CommandField::Context, context),
         ])
     }
 }
 
-fn transfer_command(fields: &[(TransferField, &str)]) -> Result<EslCommand, TransferArgumentError> {
+fn transfer_command(fields: &[(CommandField, &str)]) -> Result<EslCommand, CommandArgumentError> {
     check_transfer_arguments(fields)?;
     let args: Vec<&str> = fields
         .iter()
@@ -154,7 +154,7 @@ mod tests {
             assert!(
                 matches!(
                     &err,
-                    TransferArgumentError::Unsplittable { field: TransferField::Extension, value }
+                    CommandArgumentError::Unsplittable { field: CommandField::Extension, value, .. }
                         if value == extension
                 ),
                 "{extension:?}: {err}"
@@ -166,7 +166,7 @@ mod tests {
             assert!(
                 matches!(
                     &err,
-                    TransferArgumentError::Unsplittable { field: TransferField::Context, value }
+                    CommandArgumentError::Unsplittable { field: CommandField::Context, value, .. }
                         if value == context
                 ),
                 "{context:?}: {err}"
@@ -179,7 +179,7 @@ mod tests {
         for extension in ["-bleg", "-BOTH", "-Both"] {
             let err = AppCommand::transfer(extension).expect_err(extension);
             assert!(
-                matches!(&err, TransferArgumentError::LegSelector { extension: e } if e == extension),
+                matches!(&err, CommandArgumentError::LegSelector { extension: e, .. } if e == extension),
                 "{extension:?}: {err}"
             );
         }

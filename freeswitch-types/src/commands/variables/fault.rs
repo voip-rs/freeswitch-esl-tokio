@@ -48,6 +48,9 @@ pub enum VariableFault {
     /// A value carrying a control character other than tab, under a name the switch copies into
     /// an outgoing SIP header, whose field value cannot hold one.
     HeaderControl,
+    /// A name `uuid_getvar` or `uuid_setvar` would not read back as itself: the switch splits
+    /// their line on blanks, honouring `'` quotes and `\` escapes.
+    Unsplittable,
 }
 
 impl fmt::Display for VariableFault {
@@ -88,6 +91,7 @@ impl fmt::Display for VariableFault {
                 "carries a control character, which the switch copies verbatim into an outgoing \
                  SIP header whose field value cannot hold one",
             ),
+            Self::Unsplittable => f.write_str("does not survive the switch's argument split"),
         }
     }
 }

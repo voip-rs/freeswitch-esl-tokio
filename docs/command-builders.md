@@ -61,6 +61,7 @@ freeswitch-types/src/
 │   │   └── error.rs        # OriginateError
 │   ├── bridge.rs           # BridgeDialString (multi-endpoint dial strings)
 │   ├── flattened/          # FlattenedDialString, a list the switch produced
+│   ├── argument.rs         # CommandArgumentError, what a command's line split misreads
 │   ├── channel.rs          # uuid_answer, uuid_bridge, uuid_kill, uuid_setvar, ...
 │   └── conference.rs       # conference mute/unmute/hold/dtmf
 ├── switch_passes/          # Ports of the switch's string passes
@@ -229,7 +230,13 @@ Refused separators and the reason for each are in
 ### Channel Commands
 
 Thin wrappers producing `uuid_*` command strings. No parsing needed — these are
-write-only commands.
+write-only commands. Fields are private and read through methods. An argument the
+switch would not read back as itself off its line is refused when the command is
+built: `switch_api_execute` strips whitespace from both edges of the line, and
+each command but `uuid_deflect`, whose URI is everything after the UUID, splits it
+on blanks, honouring quotes and escapes. A variable name is refused as
+`UndeliverableVariable`, any other argument as `CommandArgumentError`. UUIDs,
+member ids and DTMF are written as given.
 
 | Type | Output |
 |---|---|

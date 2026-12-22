@@ -13,14 +13,14 @@
 //!   can run it twice.
 //! - **Neither**: sending the same thing again fails the same way. A caller
 //!   value the library refused before sending (`WireTerminatorInField`,
-//!   `InvalidAuthUser`, `TransferArgument`, `Originate`, …), a credential the switch refused at
+//!   `InvalidAuthUser`, `CommandArgument`, `Originate`, …), a credential the switch refused at
 //!   connect (`AuthenticationFailed`), or a value the switch sent that did not
 //!   parse (`HeaderParse`, an event or response body). Fix the input or the
 //!   configuration; a reconnect loop on these only spins. `UnsolicitedReply`
 //!   and `LateReply` sit here too: a reply nothing waited for, reported while
 //!   the session carries on.
 
-use crate::app::dptools::TransferArgumentError;
+use crate::app::dptools::CommandArgumentError;
 use crate::command::EslResponse;
 use crate::commands::OriginateError;
 use crate::connection::CommandTicket;
@@ -227,10 +227,10 @@ pub enum EslError {
         fault: FilterHeaderFault,
     },
 
-    /// An [`AppCommand`](crate::AppCommand) `transfer` argument the switch would
-    /// misread.
-    #[error("transfer argument refused")]
-    TransferArgument(#[from] TransferArgumentError),
+    /// An argument of an [`AppCommand`](crate::AppCommand) `transfer`, or of a channel or
+    /// conference command builder, the switch would misread.
+    #[error("command argument refused")]
+    CommandArgument(#[from] CommandArgumentError),
 
     /// A command lacked, or was given empty, a field it cannot be written
     /// without. Nothing was sent.
@@ -554,7 +554,7 @@ impl EslError {
             EslError::FilterDeleteAllHeader { .. } => false,
             EslError::WireTerminatorInField { .. } => false,
             EslError::UnsplittableFilterHeader { .. } => false,
-            EslError::TransferArgument(_) => false,
+            EslError::CommandArgument(_) => false,
             EslError::MissingField { .. } => false,
             EslError::ConnectTimeout { .. } => false,
             EslError::HandshakeTimeout { .. } => false,
@@ -616,7 +616,7 @@ impl EslError {
             EslError::FilterDeleteAllHeader { .. } => false,
             EslError::WireTerminatorInField { .. } => false,
             EslError::UnsplittableFilterHeader { .. } => false,
-            EslError::TransferArgument(_) => false,
+            EslError::CommandArgument(_) => false,
             EslError::MissingField { .. } => false,
             EslError::ConnectTimeout { .. } => true,
             EslError::HandshakeTimeout { .. } => true,

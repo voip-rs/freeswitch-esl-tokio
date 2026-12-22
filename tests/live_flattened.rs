@@ -436,7 +436,7 @@ async fn hupall(client: &EslClient, variable: &str, value: &str) {
 
 /// The Call-ID tying a sofia leg to the inbound leg it caused, while it is up.
 async fn call_id(client: &EslClient, uuid: &str) -> Option<String> {
-    let cmd = UuidGetVar::new(uuid, "sip_call_id");
+    let cmd = UuidGetVar::new(uuid, "sip_call_id").unwrap();
     let resp = match client
         .api(&cmd.to_string())
         .await

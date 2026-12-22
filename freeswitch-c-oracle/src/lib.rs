@@ -220,6 +220,19 @@ pub struct ExecArgument {
     pub api_calls: Vec<(Vec<u8>, Option<Vec<u8>>)>,
 }
 
+/// A command [`Oracle::api_pieces`] runs over an argument line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiCommand {
+    /// `uuid_getvar`: `uuid`, then `lookup` for each variable it reads.
+    UuidGetvar,
+    /// `uuid_setvar`: `uuid`, `name` and `value`.
+    UuidSetvar,
+    /// `uuid_deflect`: `uuid` and `uri`.
+    UuidDeflect,
+    /// `conference`: `argv` for each argument.
+    Conference,
+}
+
 /// One codec-string entry as `switch_loadable_module_get_codecs_sorted` looks it up.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodecLookup {
@@ -913,6 +926,38 @@ impl Oracle {
             }
         }
         api
+    }
+
+    /// What `command` reads off its argument line `arg` once `switch_api_execute` has stripped it,
+    /// in the order it reads them: a name per piece, `argv` for each argument of `conference`.
+    pub fn api_pieces(self, command: ApiCommand, arg: &[u8]) -> Vec<(String, Option<Vec<u8>>)> {
+        let call = match command {
+            ApiCommand::UuidGetvar => {
+                self.abi
+                    .uuid_getvar
+            }
+            ApiCommand::UuidSetvar => {
+                self.abi
+                    .uuid_setvar
+            }
+            ApiCommand::UuidDeflect => {
+                self.abi
+                    .uuid_deflect
+            }
+            ApiCommand::Conference => {
+                self.abi
+                    .conference_argv
+            }
+        };
+        self.run(call, arg)
+            .into_iter()
+            .filter_map(|(tag, a, b)| match tag {
+                FIELD => Some((String::from_utf8_lossy(&text(a)).into_owned(), b)),
+                LOOKUP => Some(("lookup".to_owned(), a)),
+                OUTPUT => None,
+                tag => panic!("the api command harness reported tag {tag}"),
+            })
+            .collect()
     }
 
     /// `switch_true`.

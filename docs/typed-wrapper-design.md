@@ -9,7 +9,7 @@ Replace stringly-typed ESL interactions with fully typed Rust APIs:
 
 ```rust
 // Current (transport-layer only):
-client.api(&UuidKill::with_cause(id, "NORMAL_CLEARING").to_string()).await?;
+client.api(&UuidKill::new(id).with_cause(HangupCause::NormalClearing).to_string()).await?;
 
 // Future wrapper:
 client.channel(&uuid).kill(HangupCause::NormalClearing).await?;
@@ -178,7 +178,7 @@ pub struct ChannelHandle<'a> {
 
 impl ChannelHandle<'_> {
     pub async fn kill(&self, cause: HangupCause) -> Result<EslResponse, EslError> {
-        let cmd = UuidKill::with_cause(self.uuid.clone(), cause.to_string());
+        let cmd = UuidKill::new(self.uuid.clone()).with_cause(cause);
         self.client.api(&cmd.to_string()).await
     }
 
@@ -188,7 +188,7 @@ impl ChannelHandle<'_> {
     }
 
     pub async fn bridge(&self, other: &str) -> Result<EslResponse, EslError> {
-        let cmd = UuidBridge { uuid: self.uuid.clone(), other: other.into() };
+        let cmd = UuidBridge::new(self.uuid.clone(), other);
         self.client.api(&cmd.to_string()).await
     }
 }
@@ -200,7 +200,6 @@ Current command builders that accept raw strings where typed enums would help:
 
 | Field | Current Type | Future Type |
 |-------|-------------|-------------|
-| `UuidKill::cause` | `Option<String>` | `Option<HangupCause>` |
 | `AppCommand::hangup(cause)` | `Option<&str>` | `Option<HangupCause>` |
 | `EslCommand::Execute { app }` | `String` | `ApplicationName` or `impl Display` |
 | `ErrorEndpoint::cause` | `String` | `HangupCause` |

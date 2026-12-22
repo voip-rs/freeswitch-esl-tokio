@@ -50,7 +50,7 @@ const EXPECTED_VARS: &[(&str, &str)] = &[
 /// folding the two together is how a dead channel gets reported as a variable
 /// that failed to propagate.
 async fn getvar(client: &EslClient, uuid: &str, name: &str) -> EslResult<Option<String>> {
-    let cmd = UuidGetVar::new(uuid, name);
+    let cmd = UuidGetVar::new(uuid, name)?;
     let resp = client
         .api(&cmd.to_string())
         .await?;

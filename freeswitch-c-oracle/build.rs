@@ -33,6 +33,7 @@ const UNITS: &[&str] = &[
     "c/expand.c",
     "c/api_originate.c",
     "c/inline_dialplan.c",
+    "c/channel_commands.c",
     "c/execute_on.c",
     "c/cause.c",
     "c/sofia.h",

@@ -547,7 +547,7 @@ async fn live_uuid_setvar_getvar_round_trip() {
         .unwrap();
 
     // Get the variable back (uuid_getvar returns the raw value, no +OK prefix)
-    let get_cmd = UuidGetVar::new(&uuid, "esl_test_var");
+    let get_cmd = UuidGetVar::new(&uuid, "esl_test_var").unwrap();
     let got = client
         .api(&get_cmd.to_string())
         .await
@@ -584,7 +584,7 @@ async fn live_uuid_kill_with_cause() {
     let uuid = bgapi_originate_ok(&client, &mut events, &cmd).await;
 
     // Kill with a specific hangup cause
-    let kill_cmd = UuidKill::with_cause(&uuid, freeswitch_esl_tokio::HangupCause::UserBusy);
+    let kill_cmd = UuidKill::new(&uuid).with_cause(freeswitch_esl_tokio::HangupCause::UserBusy);
     let resp = client
         .api(&kill_cmd.to_string())
         .await

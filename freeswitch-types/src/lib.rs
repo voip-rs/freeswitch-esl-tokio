@@ -73,11 +73,11 @@ pub use channel::{
 };
 #[cfg(feature = "esl")]
 pub use commands::{
-    Application, ApplicationFault, BlockParse, BridgeDialString, DialString, DialStringCarrier,
-    DialStringTarget, DialplanType, Endpoint, EndpointFieldFault, ExecuteOn, ExecuteOnFault,
-    GroupCallOrder, InvalidArgvSeparator, Originate, OriginateError, OriginateTarget,
-    ParseBlockParseError, ParseDialplanTypeError, ParseGroupCallOrderError, ParseHoldActionError,
-    ParseMuteActionError, TransferArgumentError, TransferField, UndeliverableVariable,
+    Application, ApplicationFault, BlockParse, BridgeDialString, CommandArgumentError,
+    CommandField, DialString, DialStringCarrier, DialStringTarget, DialplanType, Endpoint,
+    EndpointFieldFault, ExecuteOn, ExecuteOnFault, GroupCallOrder, InvalidArgvSeparator, Originate,
+    OriginateError, OriginateTarget, ParseBlockParseError, ParseDialplanTypeError,
+    ParseGroupCallOrderError, ParseHoldActionError, ParseMuteActionError, UndeliverableVariable,
     UnvouchedVersion, UuidAnswer, UuidBridge, UuidDeflect, UuidGetVar, UuidHold, UuidHoldAction,
     UuidKill, UuidSendDtmf, UuidSetVar, UuidTransfer, VariableFault, VariablePart, Variables,
     VariablesType,

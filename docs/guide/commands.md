@@ -235,12 +235,13 @@ use freeswitch_esl_tokio::HangupCause;
 # let uuid = "11111111-1111-1111-1111-111111111111";
 
 // UUID commands
-let kill = UuidKill::with_cause(uuid, HangupCause::NormalClearing);
+let kill = UuidKill::new(uuid).with_cause(HangupCause::NormalClearing);
 // -> "uuid_kill <uuid> NORMAL_CLEARING"
 client.api(&kill.to_string()).await?;
 
-// Conference commands
-let dtmf = ConferenceDtmf::new("room1", "all", "1");
+// Conference commands. A conference name the switch would not read back from the
+// line, such as one with a space, is refused.
+let dtmf = ConferenceDtmf::new("room1", "all", "1")?;
 // -> "conference room1 dtmf all 1"
 client.api(&dtmf.to_string()).await?;
 # Ok(())

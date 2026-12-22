@@ -9,6 +9,7 @@
 //! target. The builders perform escaping and validation so callers don't need to
 //! worry about wire-format details.
 
+pub mod argument;
 pub mod bridge;
 pub mod channel;
 pub mod conference;
@@ -16,7 +17,6 @@ pub mod endpoint;
 pub mod execute_on;
 pub mod flattened;
 pub mod originate;
-pub mod transfer;
 pub mod variables;
 
 #[cfg(feature = "serde")]
@@ -24,6 +24,7 @@ mod config_text;
 #[cfg(all(test, feature = "serde", freeswitch_oracle))]
 mod proptests;
 
+pub use argument::{check_transfer_arguments, CommandArgumentError, CommandField};
 pub use bridge::BridgeDialString;
 pub use channel::{
     UuidAnswer, UuidBridge, UuidDeflect, UuidGetVar, UuidHold, UuidHoldAction, UuidKill,
@@ -47,7 +48,6 @@ pub use originate::{
     Application, ApplicationFault, DialplanType, Endpoint, Originate, OriginateError,
     OriginateTarget, ParseDialplanTypeError, Variables, VariablesType,
 };
-pub use transfer::{check_transfer_arguments, TransferArgumentError, TransferField};
 pub use variables::{
     check_header_value, BlockParse, DialStringCarrier, DialStringTarget, InvalidArgvSeparator,
     ParseBlockParseError, UndeliverableVariable, UnvouchedVersion, VariableFault, VariablePart,

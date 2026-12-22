@@ -215,7 +215,7 @@ mod guide {
     }
 }
 
-pub use app::dptools::{AppCommand, TransferArgumentError, TransferField};
+pub use app::dptools::{AppCommand, CommandArgumentError, CommandField};
 pub use bgjob::{BgJobResult, BgJobTracker};
 pub use command::{
     parse_api_body, parse_channel_dump, parse_channel_dump_with_options, ChannelDumpOptions,
