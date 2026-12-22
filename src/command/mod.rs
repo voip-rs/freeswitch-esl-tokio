@@ -1268,6 +1268,41 @@ mod tests {
             .is_err());
     }
 
+    /// The body is read by length, then copied as a C string.
+    #[test]
+    fn a_nul_in_an_event_body_is_refused_and_a_line_break_is_not() {
+        let mut event = EslEvent::with_type(EslEventType::Custom);
+        event.set_body("line\n\nline");
+        let commands = |event: &EslEvent| {
+            [
+                EslCommand::SendEvent {
+                    event: event.clone(),
+                },
+                EslCommand::SendMsg {
+                    uuid: None,
+                    event: event.clone(),
+                },
+            ]
+        };
+        for command in commands(&event) {
+            assert!(command
+                .to_wire_format()
+                .unwrap()
+                .ends_with("line\n\nline"));
+        }
+        event.set_body("subscriber\0data");
+        for command in commands(&event) {
+            let err = command
+                .to_wire_format()
+                .expect_err("a NUL in the body");
+            assert!(!err.is_connection_error(), "{err}");
+            assert!(!err.is_recoverable(), "{err}");
+            let shown = err.to_string();
+            assert!(shown.contains("body") && shown.contains("10"), "{shown}");
+            assert!(!shown.contains("subscriber"), "{shown}");
+        }
+    }
+
     /// mod_event_socket reads the linger seconds with `atoi`, which is
     /// undefined past `i32::MAX`.
     #[test]
