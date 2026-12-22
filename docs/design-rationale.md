@@ -231,16 +231,6 @@ its source text beside the typed view, so a caller can forward the list
 unchanged, and a failure takes the scope the switch gives it: the whole list
 where the originate aborts, one leg where only that leg fails.
 
-### An unread config key is reported, never refused
-
-A key no type reads does not fail the load: refusing it would tie a config change to
-a binary upgrade, in both directions, and that gate is not the library's to set. Each
-config type hands the key to the deserializer as ignored instead, so an application
-that cares reports it through `serde_ignored`, which also covers the config structs it
-wraps around ours. A variable block is the one place this can miss, since a stray key
-in it may read as a variable. A value that cannot reach the wire is still refused at
-load.
-
 ## freeswitch-types as a separate, async-free crate
 
 The domain types crate (`freeswitch-types`) has **zero async dependencies** —

@@ -8,6 +8,11 @@
 //! command carrying it and the switch reading it, through a `render` that names that
 //! target. The builders perform escaping and validation so callers don't need to
 //! worry about wire-format details.
+//!
+//! A config key no type reads never fails a load: refusing one would gate upgrades, and
+//! that is the application's call. Every type here hands it to the deserializer as
+//! ignored, so `serde_ignored` reports it to whoever cares. A new config type keeps
+//! this: no `deny_unknown_fields`, and no `flatten` or `untagged`, which lose the key.
 
 pub mod argument;
 pub mod bridge;

@@ -1,3 +1,7 @@
+//! [`EventSubscription`], built in code or loaded from config, and the token lists it
+//! puts on the wire. An unread config key is reported, never refused, as the notes of
+//! `commands` say.
+
 use super::event_type::EslEventType;
 use super::format::EventFormat;
 use crate::headers::EventHeader;
