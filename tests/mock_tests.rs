@@ -2,7 +2,9 @@
 //! downstream crate would.
 
 use freeswitch_esl_tokio::mock::{MockBackgroundJob, MockEslServer};
-use freeswitch_esl_tokio::{BgJobTracker, EslClient, EslError, LogLevel, DEFAULT_ESL_PASSWORD};
+use freeswitch_esl_tokio::{
+    BgJobTracker, EslClient, EslError, HeaderLookup, LogLevel, DEFAULT_ESL_PASSWORD,
+};
 use std::io::ErrorKind;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -191,4 +193,37 @@ async fn log_data_arrives_with_level_and_file() {
     assert_eq!(event.header_str("Log-Level"), Some("4"));
     assert_eq!(event.header_str("Log-File"), Some("mod_sofia.c"));
     assert_eq!(event.body(), Some("registration failed\n"));
+}
+
+/// The switch opens the reply with `Event-Name` whatever the caller lists, and
+/// that is what tells the client it is encoded.
+#[tokio::test]
+async fn a_connect_response_is_an_event_wherever_its_name_was_given() {
+    let address = ("Channel-Name", "sofia/internal/1000@example.com");
+    for (headers, name) in [
+        (vec![address], "CHANNEL_DATA"),
+        (vec![address, ("event-name", "CUSTOM")], "CUSTOM"),
+    ] {
+        let server = MockEslServer::start(DEFAULT_ESL_PASSWORD)
+            .await
+            .unwrap();
+        let (accepted, connected) = tokio::join!(
+            server.accept(),
+            EslClient::connect("localhost", server.port(), DEFAULT_ESL_PASSWORD)
+        );
+        let mut mock = accepted.unwrap();
+        let (client, _events) = connected.unwrap();
+        let (response, ()) = tokio::join!(client.connect_session(), async {
+            mock.read_command()
+                .await
+                .unwrap();
+            mock.send_connect_response(headers)
+                .await
+                .unwrap();
+        });
+        let response = response.unwrap();
+        assert_eq!(response.header_str("Event-Name"), Some(name));
+        assert_eq!(response.header_str(address.0), Some(address.1));
+        assert!(response.is_success());
+    }
 }

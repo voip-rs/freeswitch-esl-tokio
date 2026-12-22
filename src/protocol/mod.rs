@@ -16,7 +16,7 @@ use crate::{
     },
     error::{EslError, EslResult},
     event::{EslEvent, EventFormat},
-    headers::normalize_header_key,
+    headers::{normalize_header_key, EventHeader},
     EslHeaders, HeaderLookup, LossyValue, LossyValues,
 };
 use percent_encoding::percent_decode_str;
@@ -344,17 +344,23 @@ impl EslParser {
         Ok(Some((key, raw_value.to_string())))
     }
 
-    /// Parse a header block, percent-decoding each value.
+    /// Parse an envelope's header block.
     ///
-    /// FreeSWITCH percent-encodes serialized-event values, including the
-    /// outbound `connect` response channel data that flows through this path.
-    /// Pushed-event framing headers (`Content-Length`/`Content-Type`) are not
-    /// encoded, but decoding them is a no-op. Non-UTF-8 values are decoded
-    /// lossily and recorded in the returned `LossyValues` unless
-    /// `strict_header_utf8` is set, in which case they error.
+    /// The outbound `connect` reply is a serialized event, so its values are
+    /// percent-decoded, a non-UTF-8 one lossily and recorded in the returned
+    /// `LossyValues` unless `strict_header_utf8` makes it an error. Every other
+    /// envelope is written unencoded and its values are kept as sent.
     pub(crate) fn parse_headers(&self, headers_str: &str) -> EslResult<(EslHeaders, LossyValues)> {
         let mut headers = EslHeaders::new();
         let mut lossy = LossyValues::default();
+        if !Self::is_serialized_event(headers_str) {
+            for line in headers_str.lines() {
+                if let Some((key, value)) = Self::parse_header_line(line)? {
+                    headers.insert(key, value);
+                }
+            }
+            return Ok((headers, lossy));
+        }
         decode_header_block(
             headers_str,
             "header",
@@ -365,6 +371,17 @@ impl EslParser {
             },
         )?;
         Ok((headers, lossy))
+    }
+
+    /// Whether a header block opens with `Event-Name`, as
+    /// `switch_event_create` makes every serialized event. Further down, the
+    /// line can be the second of a multi-line `getvar` value.
+    fn is_serialized_event(block: &str) -> bool {
+        block
+            .lines()
+            .find(|line| !line.is_empty())
+            .and_then(|line| line.split_once(':'))
+            .is_some_and(|(key, _)| key.eq_ignore_ascii_case(EventHeader::EventName.as_str()))
     }
 
     /// Where [`decode_value`](Self::decode_value) records, or `None` under

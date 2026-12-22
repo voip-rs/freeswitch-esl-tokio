@@ -311,6 +311,9 @@ impl MockConnection {
     }
 
     /// Outbound `connect` reply: channel data serialized flat, no envelope.
+    ///
+    /// `Event-Name` opens the reply, as `CHANNEL_DATA` unless
+    /// `channel_headers` gives another.
     pub async fn send_connect_response<K, V>(
         &mut self,
         channel_headers: impl IntoIterator<Item = (K, V)>,
@@ -319,16 +322,22 @@ impl MockConnection {
         K: AsRef<str>,
         V: AsRef<str>,
     {
-        let mut data = String::new();
         let protocol_headers = [
             ("Content-Type", "command/reply"),
             ("Reply-Text", "+OK"),
             ("Socket-Mode", "async"),
             ("Control", "full"),
         ];
-        for (key, value) in channel_headers {
-            push_header(&mut data, key.as_ref(), value.as_ref());
-        }
+        let (event_name, channel_headers): (Vec<_>, Vec<_>) = channel_headers
+            .into_iter()
+            .partition(|(key, _)| {
+                key.as_ref()
+                    .eq_ignore_ascii_case("Event-Name")
+            });
+        let event_name = event_name
+            .last()
+            .map_or("CHANNEL_DATA", |(_, name)| name.as_ref());
+        let mut data = serialize_headers(event_name, channel_headers);
         for (key, value) in protocol_headers {
             push_header(&mut data, key, value);
         }
