@@ -113,6 +113,13 @@ async fn tcp_connect_with_timeout(
     deadline: &HandshakeDeadline,
 ) -> EslResult<TcpStream> {
     let timeout_ms = deadline.timeout_ms();
+    // tokio polls the connect before the timer, so a fast one would beat it.
+    if deadline
+        .remaining()
+        .is_zero()
+    {
+        return Err(EslError::ConnectTimeout { timeout_ms });
+    }
     let tcp_result = timeout(deadline.remaining(), TcpStream::connect((host, port))).await;
 
     match tcp_result {
