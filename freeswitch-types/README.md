@@ -58,14 +58,14 @@ sip-header, which this crate does not re-export.
 
 ```toml
 [dependencies]
-freeswitch-types = "1"
+freeswitch-types = "3"
 ```
 
 Typed SIP header values come from your own sip-header:
 
 ```toml
 [dependencies]
-freeswitch-types = "1"
+freeswitch-types = "3"
 sip-header = "1"
 ```
 

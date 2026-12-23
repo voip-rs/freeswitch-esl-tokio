@@ -42,7 +42,7 @@ Async Rust client for FreeSWITCH [ESL](https://developer.signalwire.com/freeswit
 
 ```toml
 [dependencies]
-freeswitch-esl-tokio = "2"
+freeswitch-esl-tokio = "3"
 tokio = { version = "1.0", features = ["full"] }
 ```
 
