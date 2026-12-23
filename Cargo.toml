@@ -65,6 +65,12 @@ libc = "0.2"
 sip-header = "1"
 serde_ignored = "0.1"
 
+# cargo builds an example's unit tests but runs them only when asked to.
+[[example]]
+name = "channel_tracker"
+path = "examples/channel_tracker.rs"
+test = true
+
 [[example]]
 name = "sdp_codec_string"
 path = "examples/sdp_codec_string.rs"
