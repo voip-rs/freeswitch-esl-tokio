@@ -1030,10 +1030,11 @@ async fn live_endpoint_text_leaves_a_reference_to_the_bridge_expansion() {
     for (extension, want) in cases {
         let uuid = create_uuid(&client).await;
         let anchor = parked_anchor(&client, &format!("{{some_var={expanded}}}null/anchor")).await;
+        // No switch has this context: a real one can route any extension to a trunk.
         let endpoint = Endpoint::Loopback(
             LoopbackEndpoint::new(extension.as_str())
                 .unwrap()
-                .with_context("default")
+                .with_context("esl_test_no_such_context")
                 .unwrap()
                 .with_variables(uuid_block(&uuid, &[])),
         );
