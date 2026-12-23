@@ -16,6 +16,9 @@
 //!   (or ESL_BLOCK_PARSE for a dev build) is the parser revision rendered for.
 //!   Requires FreeSWITCH with `mod_lua`.
 //!
+//! The endpoint rings for up to 30 s, and the call is hung up before the
+//! example ends.
+//!
 //! Both paths are opened by FreeSWITCH, in its mount namespace and under its
 //! uid, so a path that exists here and not there fails on the switch and the
 //! INVITE goes out without the part. The `lua` API check below runs the loader
@@ -24,13 +27,23 @@
 #[path = "common/block_parse.rs"]
 mod block_parse;
 mod common;
+#[path = "common/hang_up.rs"]
+mod hang_up;
 
-use freeswitch_esl_tokio::commands::{ExecuteOn, UuidGetVar, UuidKill};
+use freeswitch_esl_tokio::commands::{ExecuteOn, UuidGetVar};
 use freeswitch_esl_tokio::variables::SofiaVariable;
 use freeswitch_esl_tokio::{
     Application, ChannelVariable, DialStringCarrier, DialStringTarget, Endpoint, EslClient,
     EslResult, MultipartBody, Originate, Variables, VariablesType, UNDEF_VALUE,
 };
+use hang_up::hang_up;
+use std::time::Duration;
+
+/// How long the switch lets the far end ring.
+const RING_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Past the ring timeout, so the switch gives up before this example does.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// A `-ERR` from `api` is data, not a transport failure, and this example
 /// wants to say which command produced it.
@@ -82,27 +95,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         other => return Err(format!("loader check failed on the switch: {other}").into()),
     }
 
+    // Chosen here so the channel can be killed even if no reply ever names it.
+    let uuid = api_ok(&client, "create_uuid").await?;
+
     // `ExecuteOn::lua` refuses a path with a space, which mod_lua would split.
     let hook = ExecuteOn::lua(script, [document.as_str()])?;
     let mut vars = Variables::new(VariablesType::Default);
+    vars.insert(ChannelVariable::OriginationUuid.as_str(), uuid.clone())?;
     vars.insert(
         ChannelVariable::ExecuteOnOriginate.as_str(),
         hook.to_string(),
     )?;
     let endpoint = endpoint.with_variables(vars)?;
-    let originate = Originate::application(endpoint, Application::simple("park"))?;
+    let originate = Originate::application(endpoint, Application::simple("park"))?
+        .with_timeout(RING_TIMEOUT)?;
     let line = originate.render(block_parse);
     println!("{line}");
 
-    // `api originate` blocks until the far end answers or refuses.
-    let uuid = api_ok(&client, &line).await?;
+    // Hang up whatever happened: a parked leg otherwise stays up for good.
+    let shown = call_and_show_parts(&client, &line, &uuid).await;
+    hang_up(&client, &uuid).await;
+    client
+        .disconnect()
+        .await?;
+    shown
+}
+
+/// Places the call and prints the parts mod_sofia was given for its INVITE.
+async fn call_and_show_parts(
+    client: &EslClient,
+    originate: &str,
+    uuid: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // `api originate` blocks while the far end rings, far past the default
+    // command timeout.
+    client
+        .api_with_timeout(originate, REPLY_TIMEOUT)
+        .await?
+        .api_result()?;
     println!("leg {uuid} is up");
 
     // What the hook set is what mod_sofia put in the INVITE: one `type:body`
     // entry per part, which `MultipartBody` reads back.
     let raw = api_ok(
-        &client,
-        &UuidGetVar::new(&uuid, SofiaVariable::SipMultipart.as_str())?.to_string(),
+        client,
+        &UuidGetVar::new(uuid, SofiaVariable::SipMultipart.as_str())?.to_string(),
     )
     .await?;
     // `uuid_getvar` answers `_undef_` for a variable that is not set.
@@ -118,13 +155,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
     }
-
-    match api_ok(&client, &UuidKill::new(&uuid).to_string()).await {
-        Ok(_) => println!("hung up {uuid}"),
-        Err(e) => eprintln!("could not hang up {uuid}: {e}"),
-    }
-    client
-        .disconnect()
-        .await?;
     Ok(())
 }
