@@ -385,6 +385,8 @@ async fn dispatch_message(
     match message.message_type {
         MessageType::Event => return dispatch_parsed_event(message, parser, shared, sink).await,
         MessageType::CommandReply | MessageType::ApiResponse => {
+            #[cfg(test)]
+            run_test_hook(&shared.before_reply_lock);
             let mut pending = shared
                 .pending_reply
                 .lock()

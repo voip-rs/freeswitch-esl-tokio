@@ -7,7 +7,7 @@ mod mock_server;
 
 use freeswitch_esl_tokio::{
     ConnectionStatus, DisconnectReason, EslClient, EslConnectOptions, EslError, EslEventType,
-    EventFormat, DEFAULT_ESL_PASSWORD,
+    EventFormat, EventOverflow, DEFAULT_ESL_PASSWORD,
 };
 use mock_server::{inflight_command_woken_on, recv_event, setup_connected_pair};
 use std::collections::HashMap;
@@ -720,6 +720,58 @@ async fn queued_timeouts_each_get_their_late_reply() {
         .expect("panicked")
         .expect("the session still correlates");
     assert_eq!(reply.body(), Some("1.0"));
+}
+
+/// A late reply takes no slot of the event queue, so a full one neither drops
+/// it nor holds up the reader, whatever the overflow policy.
+#[tokio::test]
+async fn a_late_reply_gets_past_a_full_event_queue() {
+    for overflow in [
+        EventOverflow::DropIncoming,
+        EventOverflow::BlockFor(Duration::from_secs(60)),
+    ] {
+        let options = EslConnectOptions::new()
+            .with_event_queue_size(1)
+            .with_event_overflow(overflow);
+        let (mut mock, client, mut events) =
+            mock_server::setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
+        let (timed_out, _) = tokio::join!(
+            client.api_with_timeout("msleep 3000", Duration::from_millis(50)),
+            mock.read_command()
+        );
+        let Err(EslError::CommandTimeout { ticket, .. }) = timed_out else {
+            panic!("expected CommandTimeout, got {timed_out:?}");
+        };
+
+        mock.send_heartbeat()
+            .await
+            .unwrap();
+        mock.reply_api("late-body")
+            .await
+            .unwrap();
+        // Answered only once the reader is past the late reply.
+        let (next, ()) = tokio::join!(client.api("version"), async {
+            mock.read_command()
+                .await
+                .unwrap();
+            mock.reply_api("1.0")
+                .await
+                .unwrap();
+        });
+        assert_eq!(
+            next.unwrap_or_else(|e| panic!("{overflow:?}: the reader is held up: {e}"))
+                .body(),
+            Some("1.0")
+        );
+        assert_eq!(client.dropped_event_count(), 0, "{overflow:?}");
+        assert_eq!(client.event_stall_count(), 0, "{overflow:?}");
+
+        let (_, late_ticket, response) = next_late_reply(&mut events).await;
+        assert_eq!(late_ticket, ticket);
+        assert_eq!(response.body(), Some("late-body"));
+        let event = recv_event(&mut events).await;
+        assert_eq!(event.event_type(), Some(EslEventType::Heartbeat));
+    }
 }
 
 /// A per-call timeout bounds that call alone: it fires under a longer shared

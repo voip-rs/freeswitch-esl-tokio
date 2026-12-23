@@ -392,6 +392,10 @@ struct SharedState {
     /// caller, which may then be woken.
     #[cfg(test)]
     after_reexec_report: std::sync::Mutex<Option<fn()>>,
+    /// Run by the reader as it asks for the pending-reply lock with a reply
+    /// in hand.
+    #[cfg(test)]
+    before_reply_lock: std::sync::Mutex<Option<fn()>>,
 }
 
 impl SharedState {
@@ -794,6 +798,8 @@ impl EslClient {
             induced_panic: std::sync::Mutex::new(None),
             #[cfg(test)]
             after_reexec_report: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            before_reply_lock: std::sync::Mutex::new(None),
         });
         let (event_tx, event_rx) = mpsc::channel(queue_size);
 
@@ -1099,6 +1105,144 @@ mod tests {
             ConnectionMode::Inbound,
         );
         (server_stream, client, events)
+    }
+
+    const HEARTBEAT: &str =
+        "Content-Type: text/event-plain\nContent-Length: 21\n\nEvent-Name: HEARTBEAT\n";
+
+    /// Reads one command off the server's end of a [`hand_driven_pair`].
+    async fn read_command(server: &mut TcpStream) {
+        use tokio::io::AsyncReadExt;
+
+        let mut read = Vec::new();
+        while !read.ends_with(b"\n\n") {
+            let mut buf = [0u8; 256];
+            let n = server
+                .read(&mut buf)
+                .await
+                .unwrap();
+            assert!(n > 0, "client closed before writing its command");
+            read.extend_from_slice(&buf[..n]);
+        }
+    }
+
+    async fn write(server: &mut TcpStream, bytes: &str) {
+        use tokio::io::AsyncWriteExt;
+
+        server
+            .write_all(bytes.as_bytes())
+            .await
+            .unwrap();
+    }
+
+    fn api_reply(body: &str) -> String {
+        format!(
+            "Content-Type: api/response\nContent-Length: {}\n\n{body}",
+            body.len()
+        )
+    }
+
+    /// Polls `command` until the server has read it whole.
+    async fn until_written(
+        command: &mut (impl std::future::Future<Output = EslResult<EslResponse>> + Unpin),
+        server: &mut TcpStream,
+    ) {
+        tokio::select! {
+            biased;
+            early = command => panic!("no reply was sent: {early:?}"),
+            () = read_command(server) => {}
+        }
+    }
+
+    async fn next_item(events: &mut EslEventStream) -> Option<Result<EslEvent, EslError>> {
+        tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("an item or the end of the stream arrives")
+    }
+
+    async fn assert_late_reply(events: &mut EslEventStream, ticket: u64, body: &str) {
+        match next_item(events).await {
+            Some(Err(EslError::LateReply {
+                response,
+                ticket: late,
+            })) => {
+                assert_eq!(late, CommandTicket(ticket));
+                assert_eq!(response.body(), Some(body));
+            }
+            other => panic!("expected LateReply, got {other:?}"),
+        }
+    }
+
+    /// The caller's select takes the event and drops the command, whose reply
+    /// the reader handed over in the same read.
+    #[tokio::test]
+    async fn a_reply_handed_to_a_command_then_dropped_is_a_late_reply() {
+        let (mut server, client, mut events) = hand_driven_pair().await;
+        let mut command = Box::pin(client.api("status"));
+        until_written(&mut command, &mut server).await;
+        write(&mut server, &format!("{HEARTBEAT}{}", api_reply("handed"))).await;
+
+        tokio::select! {
+            biased;
+            item = events.recv() => assert!(matches!(item, Some(Ok(_))), "{item:?}"),
+            reply = &mut command => panic!("the event branch is polled first: {reply:?}"),
+        }
+        drop(command);
+        assert_late_reply(&mut events, 0, "handed").await;
+
+        let mut next = Box::pin(client.api("version"));
+        until_written(&mut next, &mut server).await;
+        write(&mut server, &api_reply("own")).await;
+        let reply = next
+            .await
+            .expect("the next command gets its reply");
+        assert_eq!(reply.body(), Some("own"));
+
+        drop(server);
+        let end = next_item(&mut events).await;
+        assert!(end.is_none(), "reported once: {end:?}");
+    }
+
+    /// The command gives up and waits for the pending-reply lock behind the
+    /// reader, which hands it the reply; it is dropped before it gets the lock.
+    #[tokio::test]
+    async fn a_command_dropped_while_giving_up_still_reports_its_reply() {
+        static READER_QUEUED: AtomicBool = AtomicBool::new(false);
+
+        let (mut server, client, mut events) = hand_driven_pair().await;
+        let mut command = Box::pin(client.api("status"));
+        until_written(&mut command, &mut server).await;
+        let held = client
+            .shared
+            .pending_reply
+            .lock()
+            .await;
+        *client
+            .shared
+            .before_reply_lock
+            .lock()
+            .unwrap() = Some(|| READER_QUEUED.store(true, Ordering::Relaxed));
+        write(&mut server, &format!("{}{HEARTBEAT}", api_reply("handed"))).await;
+        while !READER_QUEUED.load(Ordering::Relaxed) {
+            tokio::task::yield_now().await;
+        }
+
+        // Any end of the wait goes through the same lock; this one needs no clock.
+        client
+            .shared
+            .publish_disconnect(DisconnectReason::ClientRequested);
+        let gave_up = futures_util::poll!(command.as_mut());
+        assert!(gave_up.is_pending(), "{gave_up:?}");
+        drop(held);
+        // The event follows the reply, so the reader has handed that over.
+        let event = next_item(&mut events).await;
+        assert!(matches!(event, Some(Ok(_))), "{event:?}");
+        drop(command);
+        assert_late_reply(&mut events, 0, "handed").await;
+
+        drop(server);
+        let end = next_item(&mut events).await;
+        assert!(end.is_none(), "reported once: {end:?}");
     }
 
     /// A command that reaches the writer while teardown is between its

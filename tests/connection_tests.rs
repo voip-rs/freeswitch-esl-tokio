@@ -5,13 +5,14 @@
 mod mock_server;
 
 use freeswitch_esl_tokio::{
-    ConnectionMode, EslClient, EslConnectOptions, EslError, EslEventType, EventHeader,
-    EventOverflow, HeaderLookup, DEFAULT_ESL_PASSWORD,
+    ConnectionMode, EslClient, EslConnectOptions, EslError, EslEvent, EslEventStream, EslEventType,
+    EventHeader, EventOverflow, HeaderLookup, DEFAULT_ESL_PASSWORD,
 };
 use mock_server::{
     recv_event, setup_connected_pair, setup_connected_pair_with_options, setup_raw_pair,
+    MockConnection,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 use tokio::net::TcpSocket;
 
@@ -264,64 +265,227 @@ async fn test_url_decoded_headers() {
     );
 }
 
-#[tokio::test]
-async fn test_event_overflow_queue_full() {
-    let options = EslConnectOptions::new().with_event_queue_size(2);
+/// Events a `QueueFull` item stands for, `None` for any other item.
+fn reported_drops(item: &Result<EslEvent, EslError>) -> Option<u64> {
+    match item {
+        Err(EslError::QueueFull) => Some(1),
+        _ => None,
+    }
+}
+
+/// Sends one event, then a command round trip: once it returns, the reader has
+/// put the event in the queue or dropped it.
+async fn send_event_and_wait(mock: &mut MockConnection, client: &EslClient, uuid: &str) {
+    mock.send_event_plain("CHANNEL_CREATE", [("Unique-ID", uuid)])
+        .await
+        .unwrap();
+    barrier(mock, client).await;
+}
+
+/// A command round trip: the reader has dispatched everything sent before it.
+async fn barrier(mock: &mut MockConnection, client: &EslClient) {
+    let (reply, ()) = tokio::join!(client.noop(), async {
+        mock.read_command()
+            .await
+            .unwrap();
+        mock.reply_ok()
+            .await
+            .unwrap();
+    });
+    reply
+        .expect("the barrier command is answered")
+        .check()
+        .expect("with +OK");
+}
+
+/// The next item, or a panic naming what was expected of it.
+async fn next_item(events: &mut EslEventStream, expected: &str) -> Result<EslEvent, EslError> {
+    tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap_or_else(|_| panic!("nothing arrived, expected {expected}"))
+        .unwrap_or_else(|| panic!("the stream ended, expected {expected}"))
+}
+
+/// Receives up to the event `uuid`, which must be the next event, and returns
+/// the drops reported before it.
+async fn drops_before_event(events: &mut EslEventStream, uuid: &str) -> u64 {
+    let mut reported = 0;
+    loop {
+        let item = next_item(events, uuid).await;
+        if let Some(dropped) = reported_drops(&item) {
+            reported += dropped;
+            continue;
+        }
+        let event = item.expect("only QueueFull may come between events");
+        assert_eq!(event.header_str("Unique-ID"), Some(uuid));
+        return reported;
+    }
+}
+
+/// Overflows a queue of `size` by one event, then pops one event and sends one,
+/// forty times over: none of those events may be missing. A pop here receives
+/// until an event comes, passing over any `QueueFull`.
+async fn overflow_then_pop_an_event_per_event_sent(size: usize) {
+    let options = EslConnectOptions::new().with_event_queue_size(size);
     let (mut mock, client, mut events) =
         setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
 
-    // Fill the queue (capacity 2) then overflow it.
-    for i in 0..5 {
-        let mut headers = HashMap::new();
-        headers.insert("Unique-ID".to_string(), format!("uuid-{}", i));
-        mock.send_event_plain("CHANNEL_CREATE", &headers)
-            .await
-            .unwrap();
+    let mut expected: VecDeque<String> = (0..size)
+        .map(|i| format!("queued-{i}"))
+        .collect();
+    for uuid in &expected {
+        send_event_and_wait(&mut mock, &client, uuid).await;
     }
+    send_event_and_wait(&mut mock, &client, "dropped").await;
+    assert_eq!(client.dropped_event_count(), 1);
 
-    // The overflow itself is the observable end of "the reader processed all
-    // five": three of them could not fit.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while client.dropped_event_count() < 3 && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    let mut reported = 0;
+    for i in 0..40 {
+        let uuid = expected
+            .pop_front()
+            .expect("the queue is never empty here");
+        reported += drops_before_event(&mut events, &uuid).await;
+        let sent = format!("later-{i}");
+        send_event_and_wait(&mut mock, &client, &sent).await;
+        expected.push_back(sent);
     }
-
-    // Drain the 2 buffered events to make room in the channel.
-    for _ in 0..2 {
-        let result = tokio::time::timeout(Duration::from_millis(500), events.recv()).await;
-        assert!(matches!(result, Ok(Some(Ok(_)))));
+    for uuid in expected {
+        reported += drops_before_event(&mut events, &uuid).await;
     }
+    assert_eq!(client.dropped_event_count(), 1);
+    assert_eq!(reported, 1);
+}
 
-    // QueueFull is delivered piggy-backed on the next dispatch_event call.
-    // Send one more event to trigger it.
-    let mut headers = HashMap::new();
-    headers.insert("Unique-ID".to_string(), "uuid-trigger".to_string());
-    mock.send_event_plain("CHANNEL_CREATE", &headers)
+#[tokio::test]
+async fn popping_an_event_per_event_sent_loses_none_on_a_queue_of_eight() {
+    overflow_then_pop_an_event_per_event_sent(8).await;
+}
+
+#[tokio::test]
+async fn popping_an_event_per_event_sent_loses_none_on_a_queue_of_one() {
+    overflow_then_pop_an_event_per_event_sent(1).await;
+}
+
+/// Overflows a queue of `size` by one event, then calls `recv()` exactly once
+/// per event sent, forty times over. A `QueueFull` frees no slot, so the next
+/// event is dropped too, and two reports in a row would starve the consumer.
+async fn overflow_then_recv_once_per_event_sent(size: usize) {
+    let options = EslConnectOptions::new().with_event_queue_size(size);
+    let (mut mock, client, mut events) =
+        setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
+
+    let mut sent = 0u64;
+    for _ in 0..=size {
+        send_event_and_wait(&mut mock, &client, &sent.to_string()).await;
+        sent += 1;
+    }
+    assert_eq!(client.dropped_event_count(), 1);
+
+    let mut received: Vec<u64> = Vec::new();
+    let mut reported = 0;
+    let mut last_was_a_report = false;
+    for step in 0..40 {
+        let item = next_item(&mut events, "an event or a report").await;
+        match reported_drops(&item) {
+            Some(dropped) => {
+                assert!(!last_was_a_report, "step {step}: two reports in a row");
+                reported += dropped;
+                last_was_a_report = true;
+            }
+            None => {
+                received.push(sequence_number(item));
+                last_was_a_report = false;
+            }
+        }
+        send_event_and_wait(&mut mock, &client, &sent.to_string()).await;
+        sent += 1;
+    }
+    mock.drop_connection()
+        .await;
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(5), events.recv())
         .await
-        .unwrap();
-
-    // Should get QueueFull followed by the trigger event.
-    let mut got_queue_full = false;
-    let mut event_count = 0;
-    loop {
-        match tokio::time::timeout(Duration::from_millis(500), events.recv()).await {
-            Ok(Some(Ok(_event))) => event_count += 1,
-            Ok(Some(Err(EslError::QueueFull))) => got_queue_full = true,
-            Ok(Some(Err(e))) => panic!("unexpected error: {}", e),
-            Ok(None) => break,
-            Err(_) => break,
+        .expect("the stream ends")
+    {
+        match reported_drops(&item) {
+            Some(dropped) => reported += dropped,
+            None => received.push(sequence_number(item)),
         }
     }
+    assert!(
+        received.is_sorted_by(|a, b| a < b),
+        "out of order: {received:?}"
+    );
+    assert_eq!(received.len() as u64 + client.dropped_event_count(), sent);
+    assert_eq!(reported, client.dropped_event_count());
+}
 
-    assert!(
-        got_queue_full,
-        "expected QueueFull notification (got {} events)",
-        event_count
-    );
-    assert!(
-        client.dropped_event_count() > 0,
-        "dropped_event_count should be > 0"
-    );
+fn sequence_number(item: Result<EslEvent, EslError>) -> u64 {
+    item.expect("only QueueFull may come between events")
+        .header_str("Unique-ID")
+        .expect("the event carries its number")
+        .parse()
+        .expect("the number parses")
+}
+
+#[tokio::test]
+async fn one_recv_per_event_sent_is_not_starved_on_a_queue_of_eight() {
+    overflow_then_recv_once_per_event_sent(8).await;
+}
+
+#[tokio::test]
+async fn one_recv_per_event_sent_is_not_starved_on_a_queue_of_one() {
+    overflow_then_recv_once_per_event_sent(1).await;
+}
+
+/// No event has to follow the burst for the loss to be reported.
+#[tokio::test]
+async fn a_burst_that_ends_with_the_queue_full_is_reported() {
+    let options = EslConnectOptions::new().with_event_queue_size(2);
+    let (mut mock, client, mut events) =
+        setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
+    send_numbered_events(&mut mock, 5).await;
+    barrier(&mut mock, &client).await;
+    assert_eq!(client.dropped_event_count(), 3);
+
+    let first = next_item(&mut events, "QueueFull").await;
+    assert_eq!(reported_drops(&first), Some(3), "{first:?}");
+    for uuid in ["uuid-0", "uuid-1"] {
+        assert_eq!(drops_before_event(&mut events, uuid).await, 0);
+    }
+}
+
+/// Three bursts of different sizes, the last one reported after the switch
+/// closed: every loss is reported once.
+#[tokio::test]
+async fn reported_drops_add_up_to_the_count() {
+    let options = EslConnectOptions::new().with_event_queue_size(3);
+    let (mut mock, client, mut events) =
+        setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
+    let mut reported = 0;
+    for burst in [4, 9] {
+        send_numbered_events(&mut mock, burst).await;
+        barrier(&mut mock, &client).await;
+        for uuid in ["uuid-0", "uuid-1", "uuid-2"] {
+            reported += drops_before_event(&mut events, uuid).await;
+        }
+    }
+    send_numbered_events(&mut mock, 5).await;
+    barrier(&mut mock, &client).await;
+    mock.drop_connection()
+        .await;
+    let mut received = 0;
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("the stream ends")
+    {
+        match reported_drops(&item) {
+            Some(dropped) => reported += dropped,
+            None => received += 1,
+        }
+    }
+    assert_eq!(received, 3);
+    assert_eq!(client.dropped_event_count(), 1 + 6 + 2);
+    assert_eq!(reported, client.dropped_event_count());
 }
 
 #[tokio::test]
@@ -391,7 +555,7 @@ async fn test_connection_mode_outbound() {
 }
 
 /// Send `count` CHANNEL_CREATE events carrying a sequential `Unique-ID`.
-async fn send_numbered_events(mock: &mut mock_server::MockConnection, count: usize) {
+async fn send_numbered_events(mock: &mut MockConnection, count: usize) {
     for i in 0..count {
         let mut headers = HashMap::new();
         headers.insert("Unique-ID".to_string(), format!("uuid-{}", i));
@@ -456,18 +620,14 @@ async fn block_mode_falls_back_to_drop_past_budget() {
         "budget expiry must fall back to dropping"
     );
 
-    // The marker rides the next dispatch, so the queue has to be empty first.
-    while (tokio::time::timeout(Duration::from_millis(300), events.recv()).await).is_ok() {}
+    barrier(&mut mock, &client).await;
 
-    send_numbered_events(&mut mock, 1).await;
-    let mut got_queue_full = false;
-    while let Ok(Some(item)) = tokio::time::timeout(Duration::from_millis(500), events.recv()).await
-    {
-        if matches!(item, Err(EslError::QueueFull)) {
-            got_queue_full = true;
-        }
-    }
-    assert!(got_queue_full, "expected a QueueFull notification");
+    let first = next_item(&mut events, "QueueFull").await;
+    assert_eq!(
+        reported_drops(&first),
+        Some(client.dropped_event_count()),
+        "{first:?}"
+    );
 }
 
 #[tokio::test]
