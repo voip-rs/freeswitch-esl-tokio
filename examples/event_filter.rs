@@ -406,6 +406,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     eprintln!("Connected successfully");
 
+    // A userauth login whose permission listing the switch had to cut. It is
+    // still authenticated; stdout stays for the events.
+    if let Some(truncation) = client.auth_truncation() {
+        eprintln!("Warning: {truncation}");
+    }
+
     // FromStr carries the crate's own error rather than a stringified one.
     let event_types = match args
         .events
