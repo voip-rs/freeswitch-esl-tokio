@@ -31,7 +31,7 @@ use crate::{
 
 use super::{
     saturating_millis, stored_millis, AbandonedMidWrite, CommandTicket, ConnectionStatus,
-    DisconnectReason, EslClient, EslEventStream, ReplyReceiver, ReplyWait,
+    DisconnectReason, EslClient, EslEventStream, Liveness, ReplyReceiver, ReplyWait,
 };
 
 pub(super) const ABANDONED_MID_WRITE: &str = "a command was dropped before it was fully written";
@@ -986,6 +986,10 @@ impl EslClient {
     /// is kept to the millisecond, rounded up, and expiry is checked on the
     /// reader's read-timeout tick.
     ///
+    /// Idle time counts from this call or from the last traffic, whichever is
+    /// later, so a connection already idle gets the whole timeout. Each call
+    /// starts it over.
+    ///
     /// The library never sends keepalives on its own -- the timer is fed only
     /// by traffic the server pushes. On a busy connection, ordinary event
     /// traffic keeps it alive. On an **idle** connection you must arrange the
@@ -1003,12 +1007,16 @@ impl EslClient {
     ///
     /// [`EslError::is_permission_denied`]: crate::EslError::is_permission_denied
     pub fn set_liveness_timeout(&self, timeout: impl Into<Option<Duration>>) {
-        let ms = timeout
+        let armed = timeout
             .into()
-            .map_or(0, stored_millis);
-        self.shared
-            .liveness_timeout_ms
-            .store(ms, Ordering::Relaxed);
+            .filter(|timeout| !timeout.is_zero())
+            .map(|timeout| Liveness {
+                threshold: Duration::from_millis(stored_millis(timeout)),
+                armed_at: Instant::now(),
+            });
+        *self
+            .shared
+            .liveness() = armed;
     }
 
     /// Set command response timeout (default: 5 seconds).

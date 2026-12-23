@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
-use tokio::time::timeout;
+use tokio::time::{timeout, Instant};
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -396,13 +396,20 @@ fn late_reply(ticket: CommandTicket, message: EslMessage) -> EslError {
 /// A command's future was dropped before its bytes all reached the socket.
 struct AbandonedMidWrite;
 
+/// A liveness check as [`EslClient::set_liveness_timeout`] armed it.
+#[derive(Clone, Copy)]
+struct Liveness {
+    threshold: Duration,
+    armed_at: Instant,
+}
+
 /// Shared state between EslClient and the reader task
 struct SharedState {
     pending_reply: Mutex<PendingReply>,
     /// Connection status sender (shared so disconnect() can set ClientRequested)
     status_tx: watch::Sender<ConnectionStatus>,
-    /// Liveness timeout in milliseconds (0 = disabled)
-    liveness_timeout_ms: AtomicU64,
+    /// `None` while the liveness check is disabled
+    liveness: std::sync::Mutex<Option<Liveness>>,
     /// Command response timeout in milliseconds (0 = none)
     command_timeout_ms: AtomicU64,
     side_lane: SideLane,
@@ -469,6 +476,12 @@ impl SharedState {
             warn!("{described}; not delivered, the event stream has ended");
         }
         delivered
+    }
+
+    fn liveness(&self) -> std::sync::MutexGuard<'_, Option<Liveness>> {
+        self.liveness
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn count_dropped_event(&self) {
@@ -860,7 +873,7 @@ impl EslClient {
         let shared = Arc::new(SharedState {
             pending_reply: Mutex::new(PendingReply::new(options.owed_replies)),
             status_tx,
-            liveness_timeout_ms: AtomicU64::new(0),
+            liveness: std::sync::Mutex::new(None),
             command_timeout_ms: AtomicU64::new(DEFAULT_COMMAND_TIMEOUT_MS),
             side_lane: SideLane::default(),
             dropped_event_count: AtomicU64::new(0),

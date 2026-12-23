@@ -641,31 +641,30 @@ pub(super) fn run_test_hook(seam: &std::sync::Mutex<Option<fn()>>) {
     }
 }
 
-/// Traffic-idle check for the read-timeout tick; a zero threshold disables it.
+/// Traffic-idle check for the read-timeout tick.
 fn liveness_expired(shared: &SharedState, last_recv: Instant) -> bool {
-    use std::sync::atomic::Ordering;
-
     #[cfg(unix)]
     if shared
         .liveness_paused
-        .load(Ordering::Relaxed)
+        .load(std::sync::atomic::Ordering::Relaxed)
     {
         return false;
     }
-    let threshold_ms = shared
-        .liveness_timeout_ms
-        .load(Ordering::Relaxed);
-    if threshold_ms == 0 {
+    let Some(liveness) = *shared.liveness() else {
         return false;
-    }
-    let elapsed = last_recv.elapsed();
-    if elapsed <= Duration::from_millis(threshold_ms) {
+    };
+    let elapsed = last_recv
+        .max(liveness.armed_at)
+        .elapsed();
+    if elapsed <= liveness.threshold {
         return false;
     }
     warn!(
         "Liveness timeout: {}ms without traffic (threshold {}ms)",
         elapsed.as_millis(),
-        threshold_ms
+        liveness
+            .threshold
+            .as_millis()
     );
     true
 }
