@@ -6,8 +6,8 @@
 mod mock_server;
 
 use freeswitch_esl_tokio::{
-    DivertMode, EslClient, EslError, EslEvent, EslEventType, EventFormat, HeaderLookup,
-    DEFAULT_ESL_PASSWORD,
+    BgApiOptions, DivertMode, EslClient, EslError, EslEvent, EslEventType, EventFormat,
+    HeaderLookup, DEFAULT_ESL_PASSWORD,
 };
 use mock_server::{recv_event, setup_connected_pair, setup_raw_pair, MockConnection};
 use std::collections::HashMap;
@@ -453,6 +453,51 @@ async fn bgapi_returns_job_uuid_from_reply() {
         .unwrap()
         .unwrap();
     assert_eq!(response.job_uuid(), Some("d8efc742-test-uuid"));
+}
+
+/// The header goes between the command line and the blank line, and leaves the
+/// next command's framing alone.
+#[tokio::test]
+async fn bgapi_sends_the_job_uuid_it_is_given() {
+    let (mut mock, client, _events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    let options = BgApiOptions::new()
+        .with_job_uuid("caller-chosen-1")
+        .unwrap();
+    let (reply, command) = tokio::join!(client.bgapi_with_options("status", options), async {
+        let command = mock
+            .read_command()
+            .await
+            .unwrap();
+        mock.reply_bgapi("caller-chosen-1")
+            .await
+            .unwrap();
+        command
+    });
+    assert_eq!(command, "bgapi status\njob-uuid: caller-chosen-1\n\n");
+    assert_eq!(
+        reply
+            .unwrap()
+            .job_uuid(),
+        Some("caller-chosen-1")
+    );
+
+    let (reply, command) = tokio::join!(client.bgapi("version"), async {
+        let command = mock
+            .read_command()
+            .await
+            .unwrap();
+        mock.reply_bgapi("switch-chosen-1")
+            .await
+            .unwrap();
+        command
+    });
+    assert_eq!(command, "bgapi version\n\n");
+    assert_eq!(
+        reply
+            .unwrap()
+            .job_uuid(),
+        Some("switch-chosen-1")
+    );
 }
 
 #[tokio::test]

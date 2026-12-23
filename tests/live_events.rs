@@ -8,8 +8,9 @@
 mod live_common;
 
 use freeswitch_esl_tokio::{
-    DivertMode, EslClient, EslCommand, EslError, EslEvent, EslEventPriority, EslEventStream,
-    EslEventType, EventFormat, EventHeader, EventSubscription, HeaderLookup, ReplyStatus,
+    BgApiOptions, DivertMode, EslClient, EslCommand, EslError, EslEvent, EslEventPriority,
+    EslEventStream, EslEventType, EventFormat, EventHeader, EventSubscription, HeaderLookup,
+    ReplyStatus,
 };
 use live_common::{
     connect, custom_roundtrip, custom_roundtrip_as, percent_escape_tree, switch_version,
@@ -711,6 +712,61 @@ async fn live_bgapi_single_round_trip() {
             Err(_) => panic!("timeout waiting for BACKGROUND_JOB {}", job_uuid),
         }
     }
+}
+
+/// The longest Job-UUID the library accepts fills the switch's reply buffer:
+/// it comes back whole, and the reply's terminator with it, so the next
+/// command still gets its own reply.
+#[tokio::test]
+#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
+async fn live_bgapi_longest_job_uuid_round_trips() {
+    let (client, mut events, _permit) = connect().await;
+    client
+        .subscribe_events(EventFormat::Plain, &[EslEventType::BackgroundJob])
+        .await
+        .unwrap();
+
+    let since_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let job_uuid = format!(
+        "{:.<235}",
+        format!("ESL_test-{}-{since_epoch}", std::process::id())
+    );
+    assert_eq!(job_uuid.len(), 235);
+    let options = BgApiOptions::new()
+        .with_job_uuid(job_uuid.as_str())
+        .unwrap();
+    let reply = client
+        .bgapi_with_options("echo longest-job-uuid", options)
+        .await
+        .unwrap()
+        .into_result()
+        .expect("bgapi rejected");
+    assert_eq!(reply.job_uuid(), Some(job_uuid.as_str()));
+
+    for marker in ["after-1", "after-2"] {
+        let next = client
+            .api(&format!("echo {marker}"))
+            .await
+            .unwrap();
+        assert_eq!(next.body(), Some(marker));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let job = loop {
+        let event = tokio::time::timeout_at(deadline, events.recv())
+            .await
+            .expect("no BACKGROUND_JOB under the Job-UUID sent")
+            .expect("connection closed")
+            .expect("event error");
+        if event.job_uuid() == Some(job_uuid.as_str()) {
+            break event;
+        }
+    };
+    assert_eq!(job.event_type(), Some(EslEventType::BackgroundJob));
+    assert_eq!(job.body(), Some("longest-job-uuid"));
 }
 
 /// The reported ordering defect, end to end: `Custom` listed first with another

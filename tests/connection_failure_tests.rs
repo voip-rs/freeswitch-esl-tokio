@@ -6,8 +6,8 @@
 mod mock_server;
 
 use freeswitch_esl_tokio::{
-    ConnectionStatus, DisconnectReason, EslClient, EslConnectOptions, EslError, EslEventType,
-    EventFormat, EventOverflow, DEFAULT_ESL_PASSWORD,
+    BgApiOptions, ConnectionStatus, DisconnectReason, EslClient, EslConnectOptions, EslError,
+    EslEventType, EventFormat, EventOverflow, DEFAULT_ESL_PASSWORD,
 };
 use mock_server::{inflight_command_woken_on, recv_event, setup_connected_pair, MockConnection};
 use std::collections::HashMap;
@@ -1303,6 +1303,55 @@ async fn a_command_without_timeout_waits_for_its_reply() {
             .body(),
         Some("UP")
     );
+}
+
+/// Unset, the options leave the connection's timeout in charge; `None` and
+/// zero lift it for that call; any other value replaces it.
+#[tokio::test]
+async fn bgapi_options_choose_the_reply_timeout() {
+    let (mut mock, client, _events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    client.set_command_timeout(Duration::from_millis(50));
+
+    for (options, want) in [
+        (BgApiOptions::new(), 50),
+        (
+            BgApiOptions::new().with_timeout(Duration::from_millis(70)),
+            70,
+        ),
+    ] {
+        let (timed_out, _) = tokio::join!(
+            client.bgapi_with_options("status", options),
+            mock.read_command()
+        );
+        assert!(
+            matches!(timed_out, Err(EslError::CommandTimeout { timeout_ms, .. }) if timeout_ms == want),
+            "{want} ms: {timed_out:?}"
+        );
+        // Settle the owed reply, which would otherwise precede the next one.
+        mock.reply_bgapi("late")
+            .await
+            .unwrap();
+    }
+
+    for timeout in [None, Some(Duration::ZERO)] {
+        let options = BgApiOptions::new().with_timeout(timeout);
+        assert_eq!(options.timeout(), Some(Duration::ZERO));
+        let (answered, ()) = tokio::join!(client.bgapi_with_options("status", options), async {
+            mock.read_command()
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            mock.reply_bgapi("slow")
+                .await
+                .unwrap();
+        });
+        assert_eq!(
+            answered
+                .unwrap_or_else(|e| panic!("{timeout:?}: {e}"))
+                .job_uuid(),
+            Some("slow")
+        );
+    }
 }
 
 /// A timeout no clock can add to now is no timeout, never a panic; one whose

@@ -242,8 +242,8 @@ mod docs {
 pub use app::dptools::{AppCommand, CommandArgumentError, CommandField};
 pub use bgjob::{BgJobResult, BgJobTracker};
 pub use command::{
-    parse_api_body, parse_channel_dump, parse_channel_dump_with_options, ChannelDumpOptions,
-    DivertMode, EslCommand, EslResponse, ExecuteOptions, ReplyStatus, Secret,
+    parse_api_body, parse_channel_dump, parse_channel_dump_with_options, BgApiOptions,
+    ChannelDumpOptions, DivertMode, EslCommand, EslResponse, ExecuteOptions, ReplyStatus, Secret,
 };
 #[cfg(unix)]
 pub use connection::ReexecHandoff;
@@ -254,7 +254,7 @@ pub use connection::{
 pub use constants::UNDEF_VALUE;
 #[cfg(unix)]
 pub use error::ReexecRefusal;
-pub use error::{AuthUserFault, CommandFailure, EslError, EslResult};
+pub use error::{AuthUserFault, CommandFailure, EslError, EslResult, JobUuidFault};
 
 /// Names a caller reaches freeswitch-types through at this root; a test build
 /// fails when one goes missing.

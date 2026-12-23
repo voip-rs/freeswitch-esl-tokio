@@ -18,7 +18,7 @@ use tokio::time::{sleep_until, Instant};
 use tracing::{debug, info, warn};
 
 use crate::{
-    command::{DivertMode, EslCommand, EslResponse, ExecuteOptions},
+    command::{BgApiOptions, DivertMode, EslCommand, EslResponse, ExecuteOptions},
     constants::{REPLY_COMMAND_NOT_FOUND, REPLY_NO_KEYWORDS, UNDEF_VALUE},
     error::{EslError, EslResult},
     event::{
@@ -337,24 +337,41 @@ impl EslClient {
     /// # }
     /// ```
     pub async fn bgapi(&self, command: &str) -> EslResult<EslResponse> {
-        let cmd = EslCommand::BgApi {
-            command: command.to_string(),
-        };
-        self.send_command(cmd)
+        self.bgapi_with_options(command, BgApiOptions::default())
             .await
     }
 
-    /// [`bgapi`](Self::bgapi) with its own timeout for the `Job-UUID` reply;
-    /// the job's result is not bounded by it.
-    pub async fn bgapi_with_timeout(
+    /// [`bgapi`](Self::bgapi) with a Job-UUID of your own, or its own timeout
+    /// for the reply.
+    ///
+    /// A UUID known before the send identifies the job whatever becomes of the
+    /// reply:
+    ///
+    /// ```rust,no_run
+    /// # async fn example(client: &freeswitch_esl_tokio::EslClient) -> Result<(), freeswitch_esl_tokio::EslError> {
+    /// use freeswitch_esl_tokio::BgApiOptions;
+    ///
+    /// let options = BgApiOptions::new().with_job_uuid("nightly-status-0001")?;
+    /// client.bgapi_with_options("status", options).await?.into_result()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn bgapi_with_options(
         &self,
         command: &str,
-        reply_timeout: impl Into<Option<Duration>>,
+        options: BgApiOptions,
     ) -> EslResult<EslResponse> {
+        let wait = match options.timeout() {
+            Some(timeout) => ReplyWait::per_call(Some(timeout)),
+            None => ReplyWait::ConnectionDefault,
+        };
         let cmd = EslCommand::BgApi {
             command: command.to_string(),
+            job_uuid: options
+                .job_uuid()
+                .map(str::to_string),
         };
-        self.send_command_with_timeout(cmd, reply_timeout)
+        self.send_command_waiting(cmd, wait)
             .await
     }
 

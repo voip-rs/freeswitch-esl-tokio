@@ -106,7 +106,7 @@ bounds anything a test fails to reap.
   `fire-bowout-on-bridge` must stay off (the default) because the tests key on
   channel variables rather than the `loopback::direct` event.
 - **mod_commands** — `originate`, `uuid_kill`, `uuid_exists`, `uuid_getvar`,
-  `uuid_setvar`, `hupall`, `fsctl`, `status`.
+  `uuid_setvar`, `hupall`, `fsctl`, `status`, `echo`.
 - **mod_dptools** — `park`, `echo`, `bridge`, `sched_hangup`, `socket`.
 
 ## Directory users

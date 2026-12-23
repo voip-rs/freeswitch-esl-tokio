@@ -391,6 +391,63 @@ pub enum EslError {
         /// Position of the first one.
         offset: usize,
     },
+
+    /// A caller-supplied Job-UUID the switch would not read or answer whole, or
+    /// would act on. Nothing was sent.
+    #[error("Job-UUID {fault}")]
+    #[non_exhaustive]
+    InvalidJobUuid {
+        /// What is wrong with it; the value is not kept.
+        fault: JobUuidFault,
+    },
+}
+
+/// Why a Job-UUID was refused, on [`EslError::InvalidJobUuid`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum JobUuidFault {
+    /// Nothing in it, which the switch takes as no Job-UUID given.
+    Empty,
+    /// Longer than the switch's reply, which names it twice, has room for: the
+    /// reply would lose its terminator and the stream its framing.
+    #[non_exhaustive]
+    TooLong {
+        /// Length in characters.
+        length: usize,
+    },
+    /// A character other than an ASCII letter or digit, `-`, `_` or `.`.
+    #[non_exhaustive]
+    Character {
+        /// Byte position of the first one.
+        offset: usize,
+    },
+    /// A word the switch searches the whole command for, in any case, to
+    /// unload or reload mod_event_socket.
+    #[non_exhaustive]
+    ReservedWord {
+        /// Which word, in lowercase.
+        word: &'static str,
+    },
+}
+
+impl std::fmt::Display for JobUuidFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => f.write_str("is empty"),
+            Self::TooLong { length } => write!(
+                f,
+                "of {length} characters is longer than the switch's reply can name"
+            ),
+            Self::Character { offset } => write!(
+                f,
+                "holds a character other than an ASCII letter, digit, '-', '_' or '.' at byte {offset}"
+            ),
+            Self::ReservedWord { word } => write!(
+                f,
+                "contains {word}, which the switch would read as part of the command"
+            ),
+        }
+    }
 }
 
 /// Why a re-exec teardown was refused, on [`EslError::ReexecRefused`].
@@ -635,6 +692,7 @@ impl EslError {
             #[cfg(unix)]
             EslError::ReexecReaderLost { .. } => false,
             EslError::NulInEventBody { .. } => false,
+            EslError::InvalidJobUuid { .. } => false,
         }
     }
 
@@ -696,6 +754,7 @@ impl EslError {
             #[cfg(unix)]
             EslError::ReexecReaderLost { .. } => true,
             EslError::NulInEventBody { .. } => false,
+            EslError::InvalidJobUuid { .. } => false,
         }
     }
 
@@ -1169,6 +1228,13 @@ mod tests {
             (
                 EslError::MissingField {
                     field: "sendevent event name",
+                },
+                false,
+                false,
+            ),
+            (
+                EslError::InvalidJobUuid {
+                    fault: JobUuidFault::Empty,
                 },
                 false,
                 false,

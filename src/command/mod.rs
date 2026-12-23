@@ -7,7 +7,7 @@
 // qual:allow(coupling, sdp) reason: "channel dumps reuse the protocol decoder"
 use crate::{
     constants::{FILTER_DELETE_ALL, HEADER_CONTENT_LENGTH, HEADER_TERMINATOR, LINE_TERMINATOR},
-    error::{AuthUserFault, EslError, EslResult},
+    error::{AuthUserFault, EslError, EslResult, JobUuidFault},
     event::FilterHeaderFault,
     event::{EslEvent, EventFormat},
     headers::EventHeader,
@@ -230,6 +230,102 @@ impl ExecuteOptions {
     }
 }
 
+/// The switch names the Job-UUID twice in its 512-byte `bgapi` reply; one
+/// character more cuts the reply's terminator off.
+const MAX_JOB_UUID_LEN: usize = 235;
+
+/// `parse_command` looks for these in the whole command block, in any case,
+/// and unloads or reloads mod_event_socket when it finds a verb and the name.
+const JOB_UUID_RESERVED_WORDS: [&str; 3] = ["unload", "reload", "mod_event_socket"];
+
+/// Refuse a Job-UUID the switch would not read or answer whole, or would act on.
+fn check_job_uuid(job_uuid: &str) -> EslResult<()> {
+    match job_uuid_fault(job_uuid) {
+        Some(fault) => Err(EslError::InvalidJobUuid { fault }),
+        None => Ok(()),
+    }
+}
+
+fn job_uuid_fault(job_uuid: &str) -> Option<JobUuidFault> {
+    if job_uuid.is_empty() {
+        return Some(JobUuidFault::Empty);
+    }
+    if let Some(offset) = job_uuid
+        .bytes()
+        .position(|byte| !(byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)))
+    {
+        return Some(JobUuidFault::Character { offset });
+    }
+    if job_uuid.len() > MAX_JOB_UUID_LEN {
+        return Some(JobUuidFault::TooLong {
+            length: job_uuid.len(),
+        });
+    }
+    let folded = job_uuid.to_ascii_lowercase();
+    JOB_UUID_RESERVED_WORDS
+        .into_iter()
+        .find(|word| folded.contains(word))
+        .map(|word| JobUuidFault::ReservedWord { word })
+}
+
+/// Options for a `bgapi`, on
+/// [`EslClient::bgapi_with_options`](crate::EslClient::bgapi_with_options).
+#[derive(Debug, Clone, Default)]
+pub struct BgApiOptions {
+    job_uuid: Option<String>,
+    timeout: Option<Duration>,
+}
+
+impl BgApiOptions {
+    /// Create default options (the switch picks the Job-UUID, the reply waits
+    /// as long as the connection's command timeout).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Name the job yourself, so the UUID is known before the command is sent.
+    ///
+    /// It is a label of 1 to 235 ASCII letters, digits, `-`, `_` and `.`, not
+    /// necessarily a UUID, but unique on the switch, since every client receives
+    /// its `BACKGROUND_JOB`. It must not contain `unload`, `reload` or
+    /// `mod_event_socket` in any case: the switch searches the whole command,
+    /// this label included, and on finding either verb along with the module name
+    /// it unloads or reloads its event socket module instead of running the
+    /// command. Anything else is refused with [`EslError::InvalidJobUuid`].
+    pub fn with_job_uuid(mut self, job_uuid: impl Into<String>) -> EslResult<Self> {
+        let job_uuid = job_uuid.into();
+        check_job_uuid(&job_uuid)?;
+        self.job_uuid = Some(job_uuid);
+        Ok(self)
+    }
+
+    /// Set the timeout for the `Job-UUID` reply; the job's result is not
+    /// bounded by it.
+    ///
+    /// `None` or [`Duration::ZERO`] waits for the reply however long it takes,
+    /// as in [`send_command_with_timeout`](crate::EslClient::send_command_with_timeout).
+    pub fn with_timeout(mut self, reply_timeout: impl Into<Option<Duration>>) -> Self {
+        self.timeout = Some(
+            reply_timeout
+                .into()
+                .unwrap_or(Duration::ZERO),
+        );
+        self
+    }
+
+    /// The Job-UUID to send, or `None` to let the switch pick one.
+    pub fn job_uuid(&self) -> Option<&str> {
+        self.job_uuid
+            .as_deref()
+    }
+
+    /// Timeout for the reply: zero for none, `None` for the connection's
+    /// [`set_command_timeout`](crate::EslClient::set_command_timeout).
+    pub fn timeout(&self) -> Option<Duration> {
+        self.timeout
+    }
+}
+
 /// Argument of the outbound-mode `divert_events` command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -279,6 +375,10 @@ pub enum EslCommand {
     BgApi {
         /// Full command string.
         command: String,
+        /// Job-UUID to run it under, or `None` to let the switch pick one.
+        /// Refused with [`EslError::InvalidJobUuid`] where
+        /// [`BgApiOptions::with_job_uuid`] refuses it.
+        job_uuid: Option<String>,
     },
     /// Subscribe to events.
     Events {
@@ -443,7 +543,13 @@ impl EslCommand {
                 validate_wire_text(&password.0, "password")
             }
             EslCommand::Api { command } => validate_wire_text(command, "api command"),
-            EslCommand::BgApi { command } => validate_wire_text(command, "bgapi command"),
+            EslCommand::BgApi { command, job_uuid } => {
+                validate_wire_text(command, "bgapi command")?;
+                match job_uuid {
+                    Some(u) => check_job_uuid(u),
+                    None => Ok(()),
+                }
+            }
             EslCommand::Events { events, .. } => validate_wire_text(events, "event list"),
             EslCommand::Filter { header, value } => {
                 validate_wire_text(header, "filter header")?;
@@ -518,7 +624,13 @@ impl EslCommand {
                 &[&format!("{}:{}", user, password.0)],
             )),
             EslCommand::Api { command } => Ok(Self::format_simple_command("api", &[command])),
-            EslCommand::BgApi { command } => Ok(Self::format_simple_command("bgapi", &[command])),
+            EslCommand::BgApi { command, job_uuid } => {
+                let mut builder = CommandBuilder::new(&format!("bgapi {command}"));
+                if let Some(job_uuid) = job_uuid {
+                    builder = builder.header("job-uuid", job_uuid)?;
+                }
+                Ok(builder.build())
+            }
             EslCommand::Events { format, events } => Ok(Self::format_simple_command(
                 "event",
                 &[format.as_str(), events],
@@ -646,7 +758,87 @@ mod tests {
         assert!(cmd.contains("test body"));
     }
 
-    /// Every command whose wire form is one line with no body.
+    /// What mod_event_socket makes of a Job-UUID: its reply, cut by a
+    /// 512-byte buffer, terminator and NUL included.
+    fn switch_bgapi_reply(job_uuid: &str) -> String {
+        let mut reply =
+            format!("~Reply-Text: +OK Job-UUID: {job_uuid}\nJob-UUID: {job_uuid}\n\n").into_bytes();
+        reply.truncate(511);
+        String::from_utf8(reply).unwrap()
+    }
+
+    /// The options and a command built by hand agree on every Job-UUID, and
+    /// the longest one accepted is the longest one the switch answers whole.
+    #[test]
+    fn a_job_uuid_the_switch_would_mangle_is_refused_by_both_paths() {
+        let longest = format!("{}Z", "aZ0-_.".repeat(39));
+        let too_long = format!("{longest}j");
+        let character = |offset| Some(JobUuidFault::Character { offset });
+        let reserved = |word| Some(JobUuidFault::ReservedWord { word });
+        assert!(switch_bgapi_reply(&longest).ends_with("\n\n"));
+        assert!(!switch_bgapi_reply(&too_long).ends_with("\n\n"));
+
+        let cases = [
+            (longest.as_str(), None),
+            ("j", None),
+            ("7f4db78a-17d7-41dd-b7a0-db4edd065621", None),
+            ("nightly.upload_mod_event-unloa.d", None),
+            (
+                too_long.as_str(),
+                Some(JobUuidFault::TooLong { length: 236 }),
+            ),
+            ("", Some(JobUuidFault::Empty)),
+            ("s3cr3t x", character(6)),
+            (" s3cr3t", character(0)),
+            ("s3cr3t\n", character(6)),
+            ("s3cr3t\r", character(6)),
+            ("s3cr3t\0", character(6)),
+            ("s3cr3t\t", character(6)),
+            ("s3cr3t\x7f", character(6)),
+            ("s3cr3té", character(6)),
+            ("s3cr3t%41", character(6)),
+            ("ARRAY::s3cr3t", character(5)),
+            ("s3cr3t/", character(6)),
+            ("s3cr3t@", character(6)),
+            ("s3cr3t[", character(6)),
+            ("s3cr3t`", character(6)),
+            ("s3cr3t{", character(6)),
+            ("s3cr3t,", character(6)),
+            ("s3cr3t-UnLoad.1", reserved("unload")),
+            ("s3cr3t_xRELOADx", reserved("reload")),
+            ("s3cr3t.Mod_Event_Socket-2", reserved("mod_event_socket")),
+        ];
+        for (job_uuid, want) in cases {
+            let by_options = BgApiOptions::new()
+                .with_job_uuid(job_uuid)
+                .map(|options| {
+                    assert_eq!(options.job_uuid(), Some(job_uuid));
+                });
+            let by_hand = EslCommand::BgApi {
+                command: "status".to_string(),
+                job_uuid: Some(job_uuid.to_string()),
+            }
+            .to_wire_format()
+            .map(|wire| assert_eq!(wire, format!("bgapi status\njob-uuid: {job_uuid}\n\n")));
+            for result in [by_options, by_hand] {
+                let Some(want) = want else {
+                    result.unwrap_or_else(|e| panic!("{job_uuid:?}: {e}"));
+                    continue;
+                };
+                let err = result.expect_err(job_uuid);
+                assert!(
+                    matches!(err, EslError::InvalidJobUuid { fault } if fault == want),
+                    "{job_uuid:?}: {err:?}"
+                );
+                assert!(!err.is_connection_error(), "{err:?}");
+                assert!(!err.is_recoverable(), "{err:?}");
+                let shown = format!("{err} {err:?}");
+                assert!(!shown.contains("s3cr3t"), "{shown}");
+            }
+        }
+    }
+
+    /// Every command whose wire form carries no body.
     #[test]
     fn single_line_wire_formats() {
         let cases: &[(EslCommand, &str)] = &[
@@ -672,8 +864,16 @@ mod tests {
             (
                 EslCommand::BgApi {
                     command: "status".to_string(),
+                    job_uuid: None,
                 },
                 "bgapi status\n\n",
+            ),
+            (
+                EslCommand::BgApi {
+                    command: "originate user/1000 &park".to_string(),
+                    job_uuid: Some("job-1".to_string()),
+                },
+                "bgapi originate user/1000 &park\njob-uuid: job-1\n\n",
             ),
             (
                 EslCommand::Events {
