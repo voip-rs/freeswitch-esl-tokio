@@ -743,6 +743,27 @@ async fn block_mode_falls_back_to_drop_past_budget() {
     );
 }
 
+/// One wait per stall: a consumer that stays stuck costs the reader one budget,
+/// not one per event, so the reply behind the events comes through. Once an
+/// event has fitted again the next stall has a budget of its own.
+#[tokio::test]
+async fn a_stuck_consumer_costs_one_budget_per_stall() {
+    let options = EslConnectOptions::new()
+        .with_event_queue_size(1)
+        .with_event_overflow(EventOverflow::BlockFor(Duration::from_millis(100)));
+    let (mut mock, client, mut events) =
+        setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
+    let mut reported = 0;
+    for stall in 1..=2 {
+        send_numbered_events(&mut mock, 10).await;
+        barrier(&mut mock, &client).await;
+        assert_eq!(client.event_stall_count(), stall);
+        assert_eq!(client.dropped_event_count(), 9 * stall);
+        reported += drops_before_event(&mut events, "uuid-0").await;
+        assert_eq!(reported, client.dropped_event_count());
+    }
+}
+
 #[tokio::test]
 async fn block_mode_stall_does_not_trip_liveness() {
     let options = EslConnectOptions::new()
