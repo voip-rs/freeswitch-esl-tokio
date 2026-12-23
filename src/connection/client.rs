@@ -554,6 +554,9 @@ impl EslClient {
     /// and uses `nixevent` to remove only the delta — new types are subscribed
     /// before old ones are removed, so no desired event type is ever
     /// unsubscribed.
+    ///
+    /// Each step returns its error at once. One that fails at the last leaves
+    /// nothing subscribed: `noevents` has already gone through.
     pub async fn resubscribe(&self, sub: &EventSubscription) -> EslResult<()> {
         // Step 1: add new event types (additive, no gap yet)
         self.send_subscription_events(sub)
