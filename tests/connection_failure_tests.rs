@@ -1658,3 +1658,46 @@ async fn disconnect_after_a_dropped_event_stream_closes_the_socket() {
     );
     assert_disconnect_reaches_the_switch(&client, &mut mock).await;
 }
+
+/// Idle time counts from arming: a connection silent for longer than the
+/// threshold gets a whole one before it trips, and a refused teardown, which
+/// suspends the check, does not start another.
+#[tokio::test]
+async fn liveness_armed_on_an_idle_connection_counts_from_arming() {
+    const THRESHOLD: Duration = Duration::from_secs(5);
+    let options = EslConnectOptions::new().with_event_queue_size(1);
+    let (mut mock, client, _events) =
+        mock_server::setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
+    mock.send_heartbeat()
+        .await
+        .unwrap();
+    let (reply, ()) = tokio::join!(client.noop(), async {
+        mock.read_command()
+            .await
+            .unwrap();
+        mock.reply_ok()
+            .await
+            .unwrap();
+    });
+    assert!(reply.is_ok(), "{reply:?}");
+
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    client.set_liveness_timeout(THRESHOLD);
+    tokio::time::sleep(THRESHOLD - Duration::from_secs(1)).await;
+    #[cfg(unix)]
+    {
+        let refused = client
+            .teardown_for_reexec()
+            .await;
+        assert!(refused.is_err(), "the queue is full: {refused:?}");
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(client.status(), ConnectionStatus::Connected);
+    // The reader looks once every two seconds.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    assert_eq!(
+        client.status(),
+        ConnectionStatus::Disconnected(DisconnectReason::HeartbeatExpired)
+    );
+}
