@@ -26,7 +26,7 @@ mod common;
 
 use freeswitch_esl_tokio::{
     Application, BgJobTracker, DialplanType, Endpoint, EslEventType, EventFormat, HeaderLookup,
-    Originate, SipPassthroughHeader, Variables, VariablesType,
+    Originate, SipPassthroughHeader, UuidKill, Variables, VariablesType,
 };
 use tracing::{error, info};
 
@@ -343,10 +343,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
 
-    // loopback/9196/default routes to the built-in delay_echo test in the
-    // default FreeSWITCH configuration -- no registered phones required.
+    // `app=` runs the application on the far leg instead of a dialplan lookup: an
+    // extension the dialplan does not define can match a catch-all to a trunk.
     let cmd = Originate::application(
-        Endpoint::Loopback(LoopbackEndpoint::new("9196")?.with_context("default")?),
+        Endpoint::Loopback(LoopbackEndpoint::new("app=echo")?),
         Application::simple("park"),
     )?
     .with_cid_name("ESL Test")?
@@ -396,8 +396,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(((), job)) = jobs.try_complete(&event) {
             match job.parse_body() {
                 Ok(uuid) => {
-                    call_uuid = Some(uuid.to_string());
                     info!("call created: {uuid}");
+                    // park never ends by itself, so the call is ours to hang up;
+                    // the hangup and destroy events below report it going away.
+                    client
+                        .api(&UuidKill::new(uuid).to_string())
+                        .await?
+                        .api_result()?;
+                    call_uuid = Some(uuid.to_string());
                 }
                 Err(e) => {
                     error!("originate failed: {}", e.display_chain());
