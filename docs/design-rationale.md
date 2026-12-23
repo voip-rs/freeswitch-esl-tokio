@@ -510,21 +510,6 @@ the field-value, which a caller redacting or rewriting headers acts on. Where th
 switch fills a variable from whichever of several headers carried the value, the
 answer names those candidates rather than collapsing to nothing.
 
-## Salvage rather than fail on truncated userauth
-
-FreeSWITCH `mod_event_socket.c` truncates long `userauth` replies into a
-512-byte buffer and drops the `\n\n` terminator (see the code comment on
-`salvage_truncated_auth_response` in `connection.rs` for the C-side
-mechanics). The auth itself is valid on the FreeSWITCH side — `LFLAG_AUTHED`
-is set before the reply is sent — and the truncated `Allowed-API` /
-`Allowed-LOG` headers are informational access-policy metadata, not
-required for the session to function. So `authenticate()` salvages the
-partial reply, validates `Content-Type: command/reply` to be sure it's
-actually an auth response (not arbitrary parser-recovery), and logs a
-WARN so operators can shrink their `esl-allowed-events` list or patch
-FreeSWITCH. The salvage is private to the auth path; the rest of the
-parser remains strict.
-
 ## Bounded ARRAY parsing
 
 `EslArray::parse()` caps at `MAX_ARRAY_ITEMS = 4000` to match the only

@@ -1,3 +1,8 @@
+//! A `userauth` reply the switch truncated still authenticates: the switch marks
+//! the session authenticated before it writes the reply, and what is cut is a
+//! listing of permissions. Only a `command/reply` is accepted, and only on this
+//! path. Everywhere else a missing terminator is fatal.
+
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
