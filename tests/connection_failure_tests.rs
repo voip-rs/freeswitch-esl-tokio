@@ -9,7 +9,7 @@ use freeswitch_esl_tokio::{
     ConnectionStatus, DisconnectReason, EslClient, EslConnectOptions, EslError, EslEventType,
     EventFormat, EventOverflow, DEFAULT_ESL_PASSWORD,
 };
-use mock_server::{inflight_command_woken_on, recv_event, setup_connected_pair};
+use mock_server::{inflight_command_woken_on, recv_event, setup_connected_pair, MockConnection};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -1556,4 +1556,83 @@ async fn a_trickled_auth_reply_runs_out_the_connect_timeout() {
     );
     // The first line alone takes four seconds to arrive.
     assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+}
+
+/// `disconnect()` closes the switch's end of the socket, whatever ended the
+/// connection before it, and can be repeated.
+async fn assert_disconnect_reaches_the_switch(client: &EslClient, mock: &mut MockConnection) {
+    let ended_by = client.status();
+    client
+        .disconnect()
+        .await
+        .expect("the shutdown succeeds");
+    let read = tokio::time::timeout(Duration::from_secs(5), mock.read_command())
+        .await
+        .expect("the switch sees the client close");
+    assert_eq!(
+        read.unwrap_err()
+            .kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+    client
+        .disconnect()
+        .await
+        .expect("a second call is harmless");
+    assert_eq!(client.status(), ended_by);
+}
+
+/// The first call gave up waiting for the writer, held by a command.
+#[tokio::test]
+async fn disconnect_after_a_dropped_disconnect_closes_the_socket() {
+    let (mut mock, client, _events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    let mut command = Box::pin(client.api_with_timeout("status", None));
+    tokio::select! {
+        biased;
+        early = &mut command => panic!("no reply was sent: {early:?}"),
+        read = mock.read_command() => assert!(read.is_ok(), "{read:?}"),
+    }
+    {
+        let mut dropped = Box::pin(client.disconnect());
+        assert!(futures_util::poll!(dropped.as_mut()).is_pending());
+    }
+    let err = command
+        .await
+        .expect_err("the connection ended");
+    assert!(err.is_connection_error(), "{err:?}");
+    assert_eq!(
+        client.status(),
+        ConnectionStatus::Disconnected(DisconnectReason::ClientRequested)
+    );
+    assert_disconnect_reaches_the_switch(&client, &mut mock).await;
+}
+
+#[tokio::test]
+async fn disconnect_after_a_liveness_expiry_closes_the_socket() {
+    let (mut mock, client, mut events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    tokio::time::pause();
+    client.set_liveness_timeout(Duration::from_secs(1));
+    let status = status_once_closed(&client, &mut events).await;
+    tokio::time::resume();
+    assert_eq!(
+        status,
+        ConnectionStatus::Disconnected(DisconnectReason::HeartbeatExpired)
+    );
+    assert_disconnect_reaches_the_switch(&client, &mut mock).await;
+}
+
+#[tokio::test]
+async fn disconnect_after_a_dropped_event_stream_closes_the_socket() {
+    let (mut mock, client, events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    drop(events);
+    mock.send_heartbeat()
+        .await
+        .unwrap();
+    while client.is_connected() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        client.status(),
+        ConnectionStatus::Disconnected(DisconnectReason::EventStreamDropped)
+    );
+    assert_disconnect_reaches_the_switch(&client, &mut mock).await;
 }

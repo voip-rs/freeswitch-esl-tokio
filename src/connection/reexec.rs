@@ -830,6 +830,34 @@ mod tests {
         assert_eq!(unique_id(next_item(&mut events).await), "held");
     }
 
+    /// A clone disconnects while teardown looks for a command in flight, and
+    /// there is one.
+    #[tokio::test]
+    async fn a_command_in_flight_on_a_connection_that_ended_is_a_lost_reader() {
+        let (mut server, client, _events) = hand_driven_pair().await;
+        tokio::select! {
+            biased;
+            early = client.api("status") => panic!("no reply was sent: {early:?}"),
+            () = read_command(&mut server) => {}
+        }
+        let held = client
+            .shared
+            .pending_reply
+            .lock()
+            .await;
+        let mut teardown = Box::pin(client.teardown_for_reexec());
+        assert!(poll!(teardown.as_mut()).is_pending());
+        client
+            .shared
+            .publish_disconnect(DisconnectReason::ClientRequested);
+        drop(held);
+        let result = teardown.await;
+        assert!(
+            matches!(result, Err(EslError::ReexecReaderLost { .. })),
+            "{result:?}"
+        );
+    }
+
     /// A refused teardown takes nothing off the budget of the stall it came
     /// into, and starts no new one.
     #[tokio::test]
