@@ -129,6 +129,13 @@ breaks it. See [freeswitch-directory-users.md](freeswitch-directory-users.md).
 local port and originates with the `socket` application pointed back at it, so
 FreeSWITCH must be able to reach `127.0.0.1` on an arbitrary high port.
 
+## Examples
+
+`live_examples.rs` builds and runs the examples. Beyond the dialplan above it
+needs the `lab-lo` profile, described below, since `sdp_codec_string` is only
+exercised by a call that carried SDP. `originate_multipart_file` is not run: it
+needs two files at paths the switch can read.
+
 ## Directory groups for switch-produced dial strings
 
 `live_flattened.rs` reads real `group_call` output, so the switch needs the
