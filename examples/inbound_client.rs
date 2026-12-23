@@ -10,7 +10,12 @@
 mod common;
 
 use freeswitch_esl_tokio::{BgJobTracker, EslEventType, EventFormat};
+use std::time::Duration;
+use tokio::time::{timeout_at, Instant};
 use tracing::{error, info, warn};
+
+/// Both jobs answer at once, so anything past this means no result is coming.
+const JOB_DEADLINE: Duration = Duration::from_secs(30);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -59,16 +64,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     }
 
+    // A BACKGROUND_JOB can be lost, so the wait needs an end of its own.
+    let deadline = Instant::now() + JOB_DEADLINE;
     while jobs.pending_count() > 0 {
-        let Some(result) = events
-            .recv()
-            .await
-        else {
-            error!(
-                "stream closed with {} job(s) outstanding",
-                jobs.pending_count()
-            );
-            break;
+        let result = match timeout_at(deadline, events.recv()).await {
+            Ok(Some(result)) => result,
+            Ok(None) => {
+                error!("event stream closed");
+                break;
+            }
+            Err(_) => {
+                error!("gave up after {JOB_DEADLINE:?}");
+                break;
+            }
         };
         let event = match result {
             Ok(event) => event,
@@ -85,6 +93,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(e) => warn!("{command} failed: {}", e.display_chain()),
             }
         }
+    }
+    // What the tracker still holds is what never answered.
+    for (job_uuid, command) in jobs.iter() {
+        error!("{command}: no result, Job-UUID {job_uuid}");
     }
 
     client
