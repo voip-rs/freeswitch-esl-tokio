@@ -6,7 +6,9 @@ freeswitch-esl-tokio 3.0 and freeswitch-types 3.0 replace freeswitch-esl-tokio 2
 
 `EslError`'s `Display` now states only the error's own message: on a refused connect `{e}` prints `I/O error`, where 2.x printed `IO error: Connection refused (os error 111)`. The cause is reachable only through `source()`. Every place that logs an `EslError` with `{e}` loses the detail that makes the log actionable, so change each one when upgrading:
 
-```rust,ignore
+```rust
+# use tracing::error;
+# let e = freeswitch_esl_tokio::EslError::Io(std::io::Error::from_raw_os_error(111));
 error!("ESL connection failed: {}", e.display_chain()); // I/O error: Connection refused (os error 111)
 ```
 
@@ -29,11 +31,15 @@ freeswitch-types depends publicly on [sip-header-catalog](https://docs.rs/sip-he
 sip-header = "1"
 ```
 
-```rust,ignore
+```rust
 use sip_header::SipHeaderLookup;
 
+# fn demo(event: &freeswitch_esl_tokio::EslEvent) -> Result<(), sip_header::ParseError> {
 let ci = event.call_info()?;          // Result<Option<SipUriInfo>, sip_header::ParseError>
 let pai = event.p_asserted_identity()?; // Result<Option<SipHeaderAddrList>, _>
+# let _: (Option<sip_header::SipUriInfo>, Option<sip_header::SipHeaderAddrList>) = (ci, pai);
+# Ok(())
+# }
 ```
 
 | 2.x | 3.0 |

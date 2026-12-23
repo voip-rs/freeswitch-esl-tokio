@@ -211,8 +211,31 @@ mod guide {
     mod events {
         #![doc = include_str!("../docs/guide/events.md")]
     }
+    #[cfg(feature = "sdp")]
     mod sdp {
         #![doc = include_str!("../docs/guide/sdp.md")]
+    }
+}
+
+#[cfg(doctest)]
+mod docs {
+    mod command_builders {
+        #![doc = include_str!("../docs/command-builders.md")]
+    }
+    mod directory_users {
+        #![doc = include_str!("../docs/freeswitch-directory-users.md")]
+    }
+    mod migrating_from_2 {
+        #![doc = include_str!("../docs/migrating-from-2.x.md")]
+    }
+    mod originate_loopback_yaml {
+        #![doc = include_str!("../docs/originate-loopback-yaml.md")]
+    }
+    mod reexec {
+        #![doc = include_str!("../docs/reexec.md")]
+    }
+    mod typed_wrapper_design {
+        #![doc = include_str!("../docs/typed-wrapper-design.md")]
     }
 }
 

@@ -7,12 +7,22 @@ builds on `freeswitch-esl-tokio` to provide compile-checked ESL usage.
 
 Replace stringly-typed ESL interactions with fully typed Rust APIs:
 
-```rust
+```rust,no_run
+# use freeswitch_esl_tokio::{EslClient, EslError, HangupCause, UuidKill};
+# struct ChannelHandle;
+# impl ChannelHandle {
+#     async fn kill(&self, _: HangupCause) -> Result<(), EslError> { Ok(()) }
+# }
+# trait Wrapper { fn channel(&self, uuid: &str) -> ChannelHandle; }
+# impl Wrapper for EslClient { fn channel(&self, _: &str) -> ChannelHandle { ChannelHandle } }
+# async fn demo(client: EslClient, uuid: &str) -> Result<(), EslError> {
 // Current (transport-layer only):
-client.api(&UuidKill::new(id).with_cause(HangupCause::NormalClearing).to_string()).await?;
+client.api(&UuidKill::new(uuid).with_cause(HangupCause::NormalClearing).to_string()).await?;
 
 // Future wrapper:
-client.channel(&uuid).kill(HangupCause::NormalClearing).await?;
+client.channel(uuid).kill(HangupCause::NormalClearing).await?;
+# Ok(())
+# }
 ```
 
 ## Architectural Boundary
@@ -49,6 +59,7 @@ The wrapper crate depends on this crate and adds:
 The wrapper can define its own variable enums for module-specific variables:
 
 ```rust
+# use freeswitch_esl_tokio::{define_header_enum, EslEvent, HeaderLookup, VariableName};
 // In wrapper crate:
 define_header_enum! {
     error_type: ParseConferenceVariableError => "unknown conference variable",
@@ -64,7 +75,9 @@ impl VariableName for ConferenceVariable {
 }
 
 // Works with EslEvent::variable() from freeswitch-esl-tokio:
+# fn demo(event: &EslEvent) -> Option<&str> {
 event.variable(ConferenceVariable::ConferenceName)
+# }
 ```
 
 ### EventHeaderName trait extensibility
@@ -72,6 +85,7 @@ event.variable(ConferenceVariable::ConferenceName)
 Headers a deployment's own modules emit get the same treatment through `EventHeaderName`, which `HeaderLookup::header()`, `EslEvent::header()` and `EslResponse::header()` accept:
 
 ```rust
+# use freeswitch_esl_tokio::{define_header_enum, EslEvent, EventHeaderName};
 define_header_enum! {
     error_type: ParseSiteHeaderError => "unknown site header",
     pub enum SiteHeader {
@@ -83,26 +97,24 @@ impl EventHeaderName for SiteHeader {
     fn as_str(&self) -> &str { SiteHeader::as_str(self) }
 }
 
+# fn demo(event: &EslEvent) -> Option<&str> {
 event.header(SiteHeader::Action)
+# }
 ```
 
 A header name known only at run time, such as one read from config, goes through `header_str()`.
 
-### Command builders use Display
+### Command builders produce strings
 
-`UuidKill`, `Originate`, `AppCommand`, etc. all produce strings via `Display`.
+`UuidKill` and the other `uuid_*` builders produce strings via `Display`,
+`Originate` via `render` at the switch's `BlockParse`.
 The wrapper wraps them, not replaces them. A typed `HangupCause` enum converts
 to the string the builder needs:
 
 ```rust
-impl fmt::Display for HangupCause {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            HangupCause::NormalClearing => write!(f, "NORMAL_CLEARING"),
-            // ...
-        }
-    }
-}
+# use freeswitch_esl_tokio::{HangupCause, UuidKill};
+let kill = UuidKill::new("11111111-1111-1111-1111-111111111111").with_cause(HangupCause::NormalClearing);
+assert_eq!(kill.to_string(), "uuid_kill 11111111-1111-1111-1111-111111111111 NORMAL_CLEARING");
 ```
 
 ### No circular dependency
@@ -151,8 +163,15 @@ them.
 ## Wrapper API Sketch
 
 ```rust
+# use freeswitch_esl_tokio::{BlockParse, EslClient, EslError, EslResponse, HangupCause, Originate};
+# use freeswitch_esl_tokio::{UuidBridge, UuidKill, UuidSetVar, VariableName};
+# pub struct StatusResponse;
+# impl StatusResponse { fn parse(_: &str) -> Result<Self, EslError> { Ok(Self) } }
+# pub struct OriginateResult;
+# impl OriginateResult { fn parse(_: &EslResponse) -> Result<Self, EslError> { Ok(Self) } }
 pub struct TypedClient {
     inner: EslClient,
+    block_parse: BlockParse,
 }
 
 impl TypedClient {
@@ -166,7 +185,7 @@ impl TypedClient {
     }
 
     pub async fn originate(&self, cmd: &Originate) -> Result<OriginateResult, EslError> {
-        let resp = self.inner.api(&cmd.to_string()).await?;
+        let resp = self.inner.api(&cmd.render(self.block_parse)).await?;
         OriginateResult::parse(&resp)
     }
 }
@@ -200,9 +219,7 @@ Current command builders that accept raw strings where typed enums would help:
 
 | Field | Current Type | Future Type |
 |-------|-------------|-------------|
-| `AppCommand::hangup(cause)` | `Option<&str>` | `Option<HangupCause>` |
 | `EslCommand::Execute { app }` | `String` | `ApplicationName` or `impl Display` |
-| `ErrorEndpoint::cause` | `String` | `HangupCause` |
 
 These can be migrated with `impl Display` or `impl Into<String>` generics to
 maintain backward compatibility.

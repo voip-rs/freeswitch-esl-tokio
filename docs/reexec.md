@@ -12,10 +12,13 @@ the connection using the preserved fd and any residual parser bytes.
 
 ### Teardown (old process)
 
-```rust
-#[cfg(unix)]
+```rust,no_run
+# #[cfg(unix)]
+# async fn demo(client: freeswitch_esl_tokio::EslClient) -> Result<(), freeswitch_esl_tokio::EslError> {
 let handoff = client.teardown_for_reexec().await?;
 let (fd, residual, owed) = (handoff.fd(), handoff.residual(), handoff.owed_replies());
+# Ok(())
+# }
 ```
 
 Returns a `ReexecHandoff` carrying the raw socket fd, any unparsed
@@ -30,12 +33,19 @@ three cross `exec()`. After this call:
 
 ### Adopt (new process)
 
-```rust
+```rust,no_run
+# use freeswitch_esl_tokio::{EslClient, EslConnectOptions};
+# #[cfg(unix)]
+# use std::os::fd::FromRawFd;
+# #[cfg(unix)]
+# async fn demo(fd: i32, residual: Vec<u8>, owed: usize) -> Result<(), Box<dyn std::error::Error>> {
 let stream = unsafe { std::net::TcpStream::from_raw_fd(fd) };
 stream.set_nonblocking(true)?;
 let tokio_stream = tokio::net::TcpStream::from_std(stream)?;
 let options = EslConnectOptions::new().with_owed_replies(owed);
 let (client, events) = EslClient::adopt_stream_with_options(tokio_stream, &residual, options)?;
+# Ok(())
+# }
 ```
 
 Creates a new `EslClient` from an already-authenticated TCP stream.
@@ -48,7 +58,7 @@ as `LateReply`.
 When `teardown_for_reexec()` is called, the reader loop must stop at
 a clean message boundary. The ESL wire format is:
 
-```
+```text
 [headers]\n\n[body of Content-Length bytes]
 ```
 
@@ -190,7 +200,7 @@ since the process exits shortly after).
 
 ## Usage Flow
 
-```
+```text
 SIGUSR2 received:
   // 1. Stop accepting new work
   // 2. Wait for pending commands to complete

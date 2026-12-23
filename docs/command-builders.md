@@ -15,7 +15,15 @@ it goes (`Variables`, `Endpoint` and its structs, `Originate`,
 `BridgeDialString`) renders through `render` and parses through `parse_for`,
 each naming its target; the rest implement `Display`/`FromStr`.
 
-```rust
+```rust,no_run
+# use freeswitch_esl_tokio::commands::LoopbackEndpoint;
+# use freeswitch_esl_tokio::{Application, BlockParse, Endpoint, EslClient, Originate};
+# use std::time::Duration;
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let (client, _events) = EslClient::connect("localhost", 8021, "ClueCon").await?;
+# let endpoint = Endpoint::Loopback(LoopbackEndpoint::new("9199")?);
+# let app = Application::simple("park");
 let block_parse = BlockParse::for_version(&"1.10.12".parse()?)?;
 let cmd = Originate::application(endpoint, app)?.with_timeout(Duration::from_secs(30))?;
 let line = cmd.render(block_parse);
@@ -23,6 +31,8 @@ client.bgapi(&line).await?;
 
 let parsed = Originate::parse_for(&line, block_parse)?;
 assert_eq!(cmd, parsed);
+# Ok(())
+# }
 ```
 
 ### Why plain strings, not a trait on EslClient
@@ -43,7 +53,7 @@ ultimately a string.
 Command builders and domain types live in the `freeswitch-types` crate (no async
 deps). The ESL transport crate re-exports everything.
 
-```
+```text
 freeswitch-types/src/
 ├── channel.rs              # ChannelState, CallState, AnswerState, CallDirection,
 │                           # HangupCause, ChannelTimetable, TimetablePrefix
@@ -287,12 +297,20 @@ bridge, whose block heads the dial string. There a `<>` block after a `{}` one i
 refused too: the switch reads every `<>` before the first `{}`.
 
 ```rust
+# use freeswitch_esl_tokio::commands::LoopbackEndpoint;
+# use freeswitch_esl_tokio::{BlockParse, BridgeDialString};
+# use freeswitch_esl_tokio::{Endpoint, Variables, VariablesType};
+# let [ep1, ep2, ep3] = ["1", "2", "3"].map(|ext| Endpoint::Loopback(LoopbackEndpoint::new(ext).unwrap()));
+# let mut vars = Variables::new(VariablesType::Default);
+# vars.insert("k", "v")?;
 let bridge = BridgeDialString::new(vec![
     vec![ep1, ep2],  // ring ep1 and ep2 simultaneously
     vec![ep3],       // if both fail, try ep3
 ])?
 .with_variables(vars)?;
 // Wire: {vars}ep1,ep2|ep3
+# assert_eq!(bridge.render(BlockParse::PairSplitCleans), "{k=v}loopback/1,loopback/2|loopback/3");
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 See [dial-string-format.md](dial-string-format.md) for full separator
@@ -303,8 +321,9 @@ and variable scoping semantics.
 The per-channel variables an endpoint carries in its leading block:
 
 ```rust
-pub trait DialString: sealed::Sealed {
-    fn variables(&self) -> Option<&Variables>;
+# use freeswitch_esl_tokio::{DialString, Variables};
+fn leading_block(endpoint: &impl DialString) -> Option<&Variables> {
+    endpoint.variables()
 }
 ```
 

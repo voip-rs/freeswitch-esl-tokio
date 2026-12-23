@@ -5,19 +5,20 @@ command can live in a config file. This walks through two of them: one that
 exercises every field the serde representation offers, and one that drives a
 loopback pair through a *bowout*.
 
-Both YAML files are real, checked-in, and shared by the examples and the
-tests, so the wire strings quoted below cannot drift from what the code emits:
+The YAML files are real, checked-in, and shared by the examples and the
+tests, and `tests/docs.rs` compares the YAML and wire strings quoted below with
+them:
 
 | File | Runner | Purpose |
 | --- | --- | --- |
 | [`examples/originate_loopback.yaml`](../examples/originate_loopback.yaml) | [`examples/originate_loopback_yaml.rs`](../examples/originate_loopback_yaml.rs) | Every serde field; reads variables back off both legs |
 | [`examples/originate_loopback_bowout.yaml`](../examples/originate_loopback_bowout.yaml) | [`examples/originate_loopback_bowout.rs`](../examples/originate_loopback_bowout.rs) | Bowout |
-| [`examples/originate_loopback_scoped_vars.yaml`](../examples/originate_loopback_scoped_vars.yaml) | `live_freeswitch.rs` | Per-leg variables |
+| [`examples/originate_loopback_scoped_vars.yaml`](../examples/originate_loopback_scoped_vars.yaml) | [`tests/live_originate_yaml.rs`](../tests/live_originate_yaml.rs) | Per-leg variables |
 
 ```sh
 ESL_PORT=8022 FREESWITCH_VERSION=1.10.12 cargo run --example originate_loopback_yaml
 ESL_PORT=8022 FREESWITCH_VERSION=1.10.12 cargo run --example originate_loopback_bowout
-cargo test --test live_freeswitch -- --ignored
+cargo test --test live_originate_yaml -- --ignored
 ```
 
 `FREESWITCH_VERSION` is the release the switch runs, which picks the parser
@@ -55,7 +56,7 @@ timeout_secs: 30
 
 which deserializes and prints as:
 
-```
+```text
 originate [origination_caller_id_name='Sales Desk',origination_caller_id_number=5550100,ignore_early_media=true,customer_id=CUST-42,tenant=acme,sip_h_X-Ticket='T-1001\, urgent']loopback/9199/test &park() XML test 'Fallback CID' 5550199 30
 ```
 
@@ -74,12 +75,19 @@ under a `target:` key.
 `scope`/`vars` pair is required only for the other two scopes.
 
 ```yaml
-variables:                    variables:
-  customer_id: "CUST-42"        scope: channel
-  tenant: "acme"                vars:
-                                  customer_id: "CUST-42"
-# -> {customer_id=CUST-42,...}    tenant: "acme"
-                              # -> [customer_id=CUST-42,...]
+variables:
+  customer_id: "CUST-42"
+  tenant: "acme"
+# -> {customer_id=CUST-42,tenant=acme}
+```
+
+```yaml
+variables:
+  scope: channel
+  vars:
+    customer_id: "CUST-42"
+    tenant: "acme"
+# -> [customer_id=CUST-42,tenant=acme]
 ```
 
 The `scope`/`vars` form also takes an optional `separator`, which renders the
@@ -128,7 +136,7 @@ no caller id.
 
 `loopback/9199/test` is not one channel but two:
 
-```
+```text
 loopback/9199-a  (A leg)  <-- the UUID `originate` returns; runs &park()
 loopback/9199-b  (B leg)  <-- routed to extension 9199 in context `test`
 ```
@@ -191,7 +199,7 @@ application:
   args: "{leg_b_only=inner}null/far"
 ```
 
-```
+```text
 originate {leg_a_only=outer}loopback/9199/test &bridge({leg_b_only=inner}null/far)
 ```
 
@@ -208,7 +216,7 @@ The second isolation mechanism is `[]` across **sibling endpoints** in one dial
 string. `{}` merges into every channel's `var_event`; `[]` merges only into the
 endpoint it prefixes:
 
-```
+```text
 originate {common=1}[secret=a]sofia/gateway/gw_a/1234,[secret=b]sofia/gateway/gw_b/1234 &park()
 ```
 
@@ -261,7 +269,7 @@ neighbours together and get out of the audio path. mod_loopback calls
 `switch_ivr_uuid_bridge()` on the two real channels and both loopback legs
 hang up:
 
-```
+```text
 before:  null/nearend = loopback-a : loopback-b = null/farend
 after:   null/nearend = null/farend
 ```
@@ -285,7 +293,7 @@ application:
   args: "null/nearend"
 ```
 
-```
+```text
 originate {loopback_bowout=true}loopback/app=bridge:null/farend &bridge(null/nearend)
 ```
 
@@ -301,7 +309,7 @@ with `loopback_hangup_cause` and `loopback_bowout_other_uuid`, then lets them
 hang up. So the signal is two `CHANNEL_HANGUP_COMPLETE` events carrying those
 variables, followed by a `CHANNEL_BRIDGE` with a real channel on both sides:
 
-```
+```text
 resigned loopback/bridge-a    -> real channel fe091dbc-...
 resigned loopback/bridge-b    -> real channel e6455adc-...
 bridged  null/nearend = null/farend
@@ -310,20 +318,25 @@ bridged  null/nearend = null/farend
 `HeaderLookup::loopback_resignation()` reads both variables, and the channel's
 own name says whether they describe it:
 
-```rust,ignore
+```rust
+# use freeswitch_esl_tokio::variables::LoopbackChannelName;
+# use freeswitch_esl_tokio::HeaderLookup;
+# fn demo(evt: &impl HeaderLookup, reanchor: impl Fn(Option<&str>), teardown: impl Fn()) {
 let is_loopback = evt
     .channel_name()
     .and_then(LoopbackChannelName::parse)
     .is_some();
 
 match evt.loopback_resignation() {
-    // The leg is gone but its call is not. Track other_uuid instead.
+    // The leg is gone but its call is not. Track other_uuid
+    // instead; it is None when the switch named no partner.
     Some(r) if is_loopback => reanchor(r.other_uuid()),
     // A real channel carrying the marker inherited it from the leg that
     // resigned onto it. It is up, and tearing it down ends a live call.
     Some(_) => {}
     None => teardown(),
 }
+# }
 ```
 
 **Match on presence, never on the cause value.** mod_loopback writes a

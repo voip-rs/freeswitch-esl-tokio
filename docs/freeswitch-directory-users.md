@@ -10,19 +10,19 @@ FreeSWITCH supports per-user ESL authentication through the directory XML config
 
 When connecting with userauth, the format is:
 
-```
+```text
 userauth user@domain:password
 ```
 
 An alternative format is also supported:
 
-```
+```text
 userauth user:password@domain
 ```
 
 For example:
 
-```
+```text
 userauth admin@default:MySecretPassword
 userauth admin:MySecretPassword@default
 ```
@@ -223,7 +223,7 @@ One file per user under `directory/system.local/`, e.g. `monitor.xml`:
 
 Upon successful authentication, FreeSWITCH returns the granted permissions:
 
-```
+```text
 Content-Type: command/reply
 Reply-Text: +OK accepted
 Allowed-Events: all
@@ -233,8 +233,10 @@ Allowed-LOG: true
 
 ## Connecting with freeswitch-esl-tokio
 
-```rust
+```rust,no_run
 use freeswitch_esl_tokio::{AuthMethod, EslClient, EslConnectOptions};
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 // Connect with userauth — returns (EslClient, EslEventStream)
 let (client, mut events) = EslClient::connect_with_auth(
@@ -243,6 +245,8 @@ let (client, mut events) = EslClient::connect_with_auth(
     AuthMethod::user("admin@default", "SuperSecretPassword")?, // user@domain required
     EslConnectOptions::default(),
 ).await?;
+# Ok(())
+# }
 ```
 
 Or using the event_filter example:
@@ -274,13 +278,16 @@ All are `SWITCH_EVENT_CUSTOM` in the C core — the ESL subscription token is `C
 
 #### Subscribing to registration events with this crate
 
-```rust
+```rust,no_run
 use freeswitch_esl_tokio::{EslClient, EventFormat, EventSubscription};
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let (host, port, password) = ("localhost", 8021, "ClueCon");
 
-let (client, mut events) = EslClient::connect(&host, port, &password).await?;
+let (client, mut events) = EslClient::connect(host, port, password).await?;
 
 // Subscribe only to the subclasses needed to track registrations.
-// custom_subclass() returns Err if the string contains spaces or newlines.
+// with_custom_subclass() returns Err if the string contains spaces or newlines.
 let subscription = EventSubscription::new(EventFormat::Plain)
     .with_custom_subclass("sofia::register").unwrap()
     .with_custom_subclass("sofia::unregister").unwrap()
@@ -300,6 +307,8 @@ while let Some(event) = events.try_next().await? {
         _                   => {}
     }
 }
+# Ok(())
+# }
 ```
 
 To restrict a directory ESL user to only these events, list the subclass names in `esl-allowed-events`. The `CUSTOM` token must appear before any subclass names:

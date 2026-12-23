@@ -152,10 +152,10 @@ fn numeric_header<T: FromStr>(
 /// `unique_id()`, `hangup_cause()`, and `channel_state()`. Import it directly
 /// or via the prelude:
 ///
-/// ```ignore
-/// use freeswitch_esl_tokio::prelude::*;
-/// // or: use freeswitch_esl_tokio::HeaderLookup;
-/// // or: use freeswitch_types::HeaderLookup;
+/// ```
+/// use freeswitch_types::HeaderLookup;
+/// // or: use freeswitch_types::prelude::*;
+/// // freeswitch-esl-tokio re-exports it at the same two paths.
 /// ```
 ///
 /// # Example

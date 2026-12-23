@@ -78,10 +78,14 @@ let other = event.other_leg_timetable()?;
 # fn main() {}
 ```
 
-`ChannelTimetable::from_lookup` works the same way against any header store, not just `EslEvent` -- illustrative only below, since `headers` stands for an `EslHeaders` your code keeps (any `HeaderLookup` serves) and `subscription_headers` for an arbitrary subscription-building collection:
+`ChannelTimetable::from_lookup` works the same way against any header store, not just `EslEvent`. Below, `headers` is an `EslHeaders` your code keeps (any `HeaderLookup` serves) and `subscription_headers` a set of header names to subscribe to:
 
-```rust,ignore
+```rust
 use freeswitch_esl_tokio::{ChannelTimetable, HeaderLookup, TimetablePrefix};
+# let mut headers = freeswitch_esl_tokio::EslHeaders::new();
+# headers.insert("caller-channel-created-time", "1700000000000000");
+# headers.insert("Hunt-Channel-Answered-Time", "1700000001000000");
+# let mut subscription_headers = std::collections::HashSet::new();
 
 // Not coupled to EslEvent; header_str resolves a key in any casing, as the
 // switch spells one header several ways:
@@ -98,6 +102,10 @@ let prefix = TimetablePrefix::Caller.as_str();
 for suffix in ChannelTimetable::SUFFIXES {
     subscription_headers.insert(format!("{prefix}-{suffix}"));
 }
+# assert_eq!(timetable.unwrap().created, Some(1700000000000000));
+# assert_eq!(hunt_tt.unwrap().answered, Some(1700000001000000));
+# assert!(subscription_headers.contains("Caller-Channel-Created-Time"));
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Header and variable enums

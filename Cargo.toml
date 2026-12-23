@@ -15,7 +15,7 @@ keywords = ["freeswitch", "esl", "voip", "tokio", "telephony"]
 categories = ["network-programming", "api-bindings"]
 readme = "README.md"
 rust-version = "1.86"
-# src/lib.rs's doctests read README.md and docs/guide; tests/ reads examples/.
+# src/lib.rs's doctests and tests/docs.rs read these docs; tests/ reads examples/.
 include = [
     "src/**",
     "examples/**",
@@ -23,6 +23,12 @@ include = [
     "/README.md",
     "/LICENSE-*",
     "docs/guide/**",
+    "/docs/command-builders.md",
+    "/docs/freeswitch-directory-users.md",
+    "/docs/migrating-from-2.x.md",
+    "/docs/originate-loopback-yaml.md",
+    "/docs/reexec.md",
+    "/docs/typed-wrapper-design.md",
 ]
 
 [features]

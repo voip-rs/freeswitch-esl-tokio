@@ -4,7 +4,7 @@ Off by default -- add `features = ["sdp"]` to the `freeswitch-esl-tokio` depende
 
 `CodecString` models the FreeSWITCH codec-string grammar in both directions, so a codec string can be read back, rewritten, or checked rather than assembled by concatenation. `SdpCodecs` turns a peer's SDP offer into a typed codec list. The crate supplies the grammar's own operations — append, deduplicate, filter — and leaves the policy to you: there is no merge, because intersecting an offer while *generating* one is not something FreeSWITCH does, and it silently narrows a list that some interfaces require to stay complete. The block below compiles only with the `sdp` feature enabled.
 
-```rust,ignore
+```rust,no_run
 # use freeswitch_esl_tokio::EslClient;
 use freeswitch_esl_tokio::sdp::{
     CodecImplementation, CodecString, CodecStringOptions, SdpCodecs,
@@ -53,14 +53,18 @@ Ordering is whatever you concatenate, since `dedup()` keeps the first occurrence
 
 `SdpCodecs::parse` reads an offer the way the switch's SIP stack does: a refusal or an early stop is a warning, not an error, and a port-0 section (a held or declined stream) names only the static payload types of its format list, because the switch reads none of its `a=` lines. That is the view to build a codec string from. A reader analyzing SDP taken from logs or traces, which wants the codecs the peer put on a held stream, opts in:
 
-```rust,ignore
+```rust
 use freeswitch_esl_tokio::sdp::{SdpCodecs, SdpParseOptions};
+# let remote_sdp = "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\nm=audio 0 RTP/AVP 96\r\na=rtpmap:96 opus/48000/2\r\n";
 
 let options = SdpParseOptions::default().with_port_zero_attributes(true);
 let offer = SdpCodecs::parse_with_options(remote_sdp, &options)?;
 for section in offer.sections().iter().filter(|s| s.port() == 0) {
     // codecs the peer named on the held stream; the switch ignored them
+# assert!(!section.entries().is_empty());
 }
+# assert_eq!(offer.sections().len(), 1);
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 The option reaches only port-0 sections, so the codec strings and every live section come out the same either way.
