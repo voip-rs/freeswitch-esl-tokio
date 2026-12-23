@@ -750,3 +750,183 @@ async fn an_owed_reply_not_carried_across_reexec_is_misrouted() {
         "{next:?}"
     );
 }
+
+/// A refused teardown leaves the connection as it was: not a connection error,
+/// status `Connected`, no event dropped.
+fn assert_refused(
+    client: &EslClient,
+    result: Result<freeswitch_esl_tokio::ReexecHandoff, EslError>,
+) {
+    let err = result.expect_err("the teardown is refused");
+    assert!(!err.is_connection_error(), "{err:?}");
+    assert_eq!(client.status(), ConnectionStatus::Connected);
+    assert_eq!(client.dropped_event_count(), 0);
+}
+
+async fn send_numbered(mock: &mut MockConnection, numbers: std::ops::Range<u64>) {
+    for number in numbers {
+        mock.send_event_plain("CHANNEL_CREATE", [("Unique-ID", number.to_string())])
+            .await
+            .unwrap();
+    }
+}
+
+fn number_of(item: Result<freeswitch_esl_tokio::EslEvent, EslError>) -> u64 {
+    use freeswitch_esl_tokio::HeaderLookup;
+
+    item.expect("only events are expected")
+        .unique_id()
+        .expect("the event carries its number")
+        .parse()
+        .expect("the number parses")
+}
+
+/// Fills a queue of two with `sent` events, has the teardown refused, then
+/// reads the queue and tries again until it is accepted. The old stream read to
+/// `None`, then the adopting side, must yield every event once and in order.
+async fn refused_on_a_full_queue_then_retried(overflow: EventOverflow, sent: u64) {
+    use futures_util::FutureExt;
+    use std::time::Duration;
+
+    let options = EslConnectOptions::new()
+        .with_event_queue_size(2)
+        .with_event_overflow(overflow);
+    let (mut mock, client, mut events) =
+        setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
+    send_numbered(&mut mock, 0..2).await;
+    let (reply, ()) = tokio::join!(client.noop(), async {
+        mock.read_command()
+            .await
+            .unwrap();
+        mock.reply_ok()
+            .await
+            .unwrap();
+    });
+    reply
+        .expect("the queue is full and the reader past it")
+        .check()
+        .expect("with +OK");
+    send_numbered(&mut mock, 2..sent).await;
+    let stalls = u64::from(sent > 2);
+    while client.event_stall_count() < stalls {
+        tokio::task::yield_now().await;
+    }
+
+    let result = tokio::time::timeout(Duration::from_secs(5), client.teardown_for_reexec())
+        .await
+        .expect("teardown does not wait for queue space");
+    assert_refused(&client, result);
+
+    let mut received = Vec::new();
+    let handoff = loop {
+        let before = received.len();
+        while let Some(item) = events
+            .recv()
+            .now_or_never()
+        {
+            received.push(number_of(item.expect("the stream stays open")));
+        }
+        match client
+            .teardown_for_reexec()
+            .await
+        {
+            Ok(handoff) => break handoff,
+            refused => assert_refused(&client, refused),
+        }
+        assert!(received.len() > before, "nothing left to read, yet refused");
+    };
+    assert_eq!(client.dropped_event_count(), 0);
+    send_numbered(&mut mock, sent..sent + 3).await;
+
+    while let Some(item) = events
+        .recv()
+        .await
+    {
+        received.push(number_of(item));
+    }
+    let (_client, mut events) = adopt_handoff(client, &handoff, EslConnectOptions::new());
+    while (received.len() as u64) < sent + 3 {
+        let item = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("events are missing, got {received:?}"))
+            .expect("the adopted stream stays open");
+        received.push(number_of(item));
+    }
+    assert_eq!(received, (0..sent + 3).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn a_full_queue_refuses_teardown_until_it_is_read() {
+    refused_on_a_full_queue_then_retried(EventOverflow::DropIncoming, 2).await;
+}
+
+#[tokio::test]
+async fn a_stalled_dispatch_refuses_teardown_until_the_queue_is_read() {
+    use std::time::Duration;
+
+    refused_on_a_full_queue_then_retried(EventOverflow::BlockFor(Duration::from_secs(30)), 8).await;
+}
+
+/// The body in progress does not arrive in time: the reader keeps what it has
+/// of it, goes back to reading, and the message is delivered once complete.
+#[tokio::test]
+async fn a_body_that_does_not_arrive_refuses_teardown_and_is_delivered_later() {
+    let (mut mock, client, mut events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    // One write: the reader takes the partial message with the heartbeat.
+    mock.send_raw(concat!(
+        "Content-Type: text/event-plain\nContent-Length: 21\n\nEvent-Name: HEARTBEAT\n",
+        "Content-Type: text/event-plain\nContent-Length: 26\n\nEvent-Name: ",
+    ))
+    .await
+    .unwrap();
+    let event = recv_event(&mut events).await;
+    assert_eq!(event.event_type(), Some(EslEventType::Heartbeat));
+
+    // Nothing is on its way, so the wait is on the clock alone.
+    tokio::time::pause();
+    let refused = client
+        .teardown_for_reexec()
+        .await;
+    tokio::time::resume();
+    assert_refused(&client, refused);
+
+    mock.send_raw("CHANNEL_CREATE")
+        .await
+        .unwrap();
+    let event = recv_event(&mut events).await;
+    assert_eq!(event.event_type(), Some(EslEventType::ChannelCreate));
+    let _handoff = client
+        .teardown_for_reexec()
+        .await
+        .expect("the teardown can be retried");
+}
+
+/// Dropped before the reader saw the request, a teardown leaves the connection
+/// running and another can follow at once.
+#[tokio::test]
+async fn a_teardown_dropped_before_the_reader_takes_it_changes_nothing() {
+    let (mut mock, client, mut events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    {
+        // This runtime has one thread: the reader has not run in between.
+        let mut teardown = Box::pin(client.teardown_for_reexec());
+        let polled = futures_util::poll!(teardown.as_mut());
+        assert!(polled.is_pending(), "{polled:?}");
+    }
+    send_numbered(&mut mock, 0..1).await;
+    let item = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+        .await
+        .expect("the reader still delivers")
+        .expect("the stream stays open");
+    assert_eq!(number_of(item), 0);
+    assert_eq!(client.status(), ConnectionStatus::Connected);
+
+    {
+        let mut teardown = Box::pin(client.teardown_for_reexec());
+        let polled = futures_util::poll!(teardown.as_mut());
+        assert!(polled.is_pending(), "{polled:?}");
+    }
+    let _handoff = client
+        .teardown_for_reexec()
+        .await
+        .expect("the next teardown is not taken for the dropped one");
+}

@@ -53,9 +53,9 @@ futures-util = "0.3"
 
 [dev-dependencies]
 freeswitch-esl-tokio = { path = ".", features = ["test-util"] }
-# Only outbound_ivr_supervised needs these; keeping them out of the library's
-# own feature list keeps them off every consumer's build.
-tokio = { version = "1.47", features = ["process", "io-std"] }
+# Only outbound_ivr_supervised and the tests' paused clock need these; keeping
+# them out of the library's own feature list keeps them off every consumer's build.
+tokio = { version = "1.47", features = ["process", "io-std", "test-util"] }
 tracing-subscriber = "0.3"
 nix = { version = "0.32", features = ["fs"] }
 serde = { version = "1.0", features = ["derive"] }
