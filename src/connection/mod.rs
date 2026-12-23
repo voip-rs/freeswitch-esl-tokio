@@ -383,6 +383,12 @@ impl Drop for ReplyReceiver<'_> {
                 .shared
                 .report_stray_reply(late_reply(self.ticket, message));
         }
+        #[cfg(test)]
+        reader::run_test_hook(
+            &self
+                .shared
+                .reply_guard_done,
+        );
     }
 }
 
@@ -443,6 +449,10 @@ struct SharedState {
     /// in hand.
     #[cfg(test)]
     before_reply_lock: std::sync::Mutex<Option<fn()>>,
+    /// Run by a command's reply guard once it has looked for a reply, before
+    /// its receiver is gone.
+    #[cfg(test)]
+    reply_guard_done: std::sync::Mutex<Option<fn()>>,
 }
 
 impl SharedState {
@@ -893,6 +903,8 @@ impl EslClient {
             reexec_accepted: std::sync::Mutex::new(None),
             #[cfg(test)]
             before_reply_lock: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            reply_guard_done: std::sync::Mutex::new(None),
         });
         let (event_tx, event_rx) = mpsc::channel(queue_size);
 
@@ -925,6 +937,8 @@ impl EslClient {
 mod tests {
     use super::*;
     use crate::command::Secret;
+    use crate::protocol::MessageType;
+    use freeswitch_types::EslHeaders;
 
     /// Refused before any socket opens, however the method was built and
     /// without quoting the user back. Nothing says the switch refused it.
@@ -1337,6 +1351,83 @@ mod tests {
         drop(server);
         let end = next_item(&mut events).await;
         assert!(end.is_none(), "reported once: {end:?}");
+    }
+
+    /// A reply sent once the guard has looked for one is refused, so the reader
+    /// still holds it; accepted, it would go down with the receiver.
+    #[tokio::test]
+    async fn a_reply_sent_after_the_guard_looked_goes_back_to_the_reader() {
+        static READER_END: std::sync::Mutex<Option<oneshot::Sender<EslMessage>>> =
+            std::sync::Mutex::new(None);
+        static REFUSED: AtomicBool = AtomicBool::new(false);
+
+        let (_server, client, _events) = hand_driven_pair().await;
+        let (tx, rx) = oneshot::channel();
+        *READER_END
+            .lock()
+            .unwrap() = Some(tx);
+        *client
+            .shared
+            .reply_guard_done
+            .lock()
+            .unwrap() = Some(|| {
+            let tx = READER_END
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap();
+            let reply = EslMessage::new(MessageType::ApiResponse, EslHeaders::new(), None);
+            REFUSED.store(
+                tx.send(reply)
+                    .is_err(),
+                Ordering::Relaxed,
+            );
+        });
+        drop(ReplyReceiver {
+            rx,
+            ticket: CommandTicket(0),
+            shared: &client.shared,
+        });
+        assert!(REFUSED.load(Ordering::Relaxed), "the reply was lost");
+    }
+
+    /// Otherwise another command or a teardown could start before the reply
+    /// of the dropped one is reported.
+    #[tokio::test]
+    async fn a_dropped_command_reports_its_reply_before_it_frees_the_writer() {
+        static CLIENT: std::sync::Mutex<Option<EslClient>> = std::sync::Mutex::new(None);
+        static HELD: AtomicBool = AtomicBool::new(false);
+
+        let (mut server, client, _events) = hand_driven_pair().await;
+        *CLIENT
+            .lock()
+            .unwrap() = Some(client.clone());
+        let mut command = Box::pin(client.api("status"));
+        until_written(&mut command, &mut server).await;
+        *client
+            .shared
+            .reply_guard_done
+            .lock()
+            .unwrap() = Some(|| {
+            let client = CLIENT
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap();
+            HELD.store(
+                client
+                    .writer
+                    .try_lock()
+                    .is_err(),
+                Ordering::Relaxed,
+            );
+        });
+        drop(command);
+        assert!(HELD.load(Ordering::Relaxed), "the writer was already free");
+        assert!(client
+            .writer
+            .try_lock()
+            .is_ok());
     }
 
     /// The consumer can empty the queue and wait between the reader finding it
