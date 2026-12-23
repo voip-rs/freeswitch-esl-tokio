@@ -77,6 +77,10 @@ const CALL_DEADLINE_SECS: u32 = 60;
 /// A bowout that has not happened within this long did not happen.
 const BOWOUT_DEADLINE: Duration = Duration::from_secs(15);
 
+/// How long an orphaned child still waits for the call its parent may already
+/// have originated.
+const ORPHAN_CONNECT_GRACE: Duration = Duration::from_secs(10);
+
 /// Bounds a `sendmsg` whose reply waits on an application, so it must exceed
 /// the longest prompt this IVR can play rather than the protocol round trip.
 const APP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -233,6 +237,9 @@ async fn parent() -> Result<(), Box<dyn std::error::Error>> {
     client
         .disconnect()
         .await?;
+    if !status.success() {
+        return Err(format!("the call's child process failed: {status}").into());
+    }
     Ok(())
 }
 
@@ -295,14 +302,17 @@ async fn child() -> Result<(), Box<dyn std::error::Error>> {
 
     let orphaned = watch_for_parent_exit();
 
-    // A parent that dies before it originates leaves nothing to connect, so the
-    // wait for FreeSWITCH has to lose to the orphan signal or this process
-    // becomes an idle listener nobody will ever dial.
+    // A parent that died before originating leaves nothing to connect; one that
+    // died just after leaves a call on its way here, lost if nobody accepts it.
     let mut orphan_signal = orphaned.clone();
+    let accept = EslClient::accept_outbound(&listener);
+    tokio::pin!(accept);
     let (client, _events) = tokio::select! {
-        accepted = EslClient::accept_outbound(&listener) => accepted?,
+        accepted = &mut accept => accepted?,
         _ = orphan_signal.wait_for(|gone| *gone) => {
-            return Err("parent exited before FreeSWITCH connected".into());
+            tokio::time::timeout(ORPHAN_CONNECT_GRACE, accept)
+                .await
+                .map_err(|_| "parent exited and FreeSWITCH never connected")??
         }
     };
     // In static mode a `sendmsg` reply waits for the application to finish, and
