@@ -27,6 +27,10 @@
 //!    for a decision it can no longer report and sends the call to the fallback
 //!    extension.
 //!
+//! A parent that sees no `loopback::bowout` gives up on the child: it closes the
+//! supervision pipe, kills a child that does not end in time, and hangs up the
+//! call.
+//!
 //! What it does not fix: static mode never parks, so `park_timeout` is
 //! unavailable and nothing switch-side bounds a child that wedges rather than
 //! exits. The parent arms `sched_hangup` on the real uuid for that.
@@ -45,6 +49,8 @@
 #[path = "common/block_parse.rs"]
 mod block_parse;
 mod common;
+#[path = "common/hang_up.rs"]
+mod hang_up;
 
 use freeswitch_esl_tokio::commands::LoopbackEndpoint;
 use freeswitch_esl_tokio::variables::LoopbackChannelName;
@@ -52,10 +58,13 @@ use freeswitch_esl_tokio::{
     AppCommand, Application, DialplanType, Endpoint, EslClient, EslEventStream, EslEventType,
     EventFormat, EventSubscription, HeaderLookup, Originate, Variables, VariablesType,
 };
-use std::process::Stdio;
+use hang_up::hang_up;
+use std::collections::BTreeSet;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::TcpListener;
+use tokio::process::{Child, ChildStdout};
 use tracing::{info, warn};
 
 /// Selects the child role. The child is this same binary re-spawned: a bare
@@ -65,6 +74,9 @@ const CHILD_ARG: &str = "--ivr-child";
 
 /// First line the child writes: the address to hand the socket application.
 const ADDR_PREFIX: &str = "listening ";
+
+/// Line naming the channel the child was given.
+const CHANNEL_PREFIX: &str = "channel ";
 
 /// Last line the child writes, so the parent can report an outcome it never
 /// observed on the wire itself.
@@ -80,6 +92,10 @@ const BOWOUT_DEADLINE: Duration = Duration::from_secs(15);
 /// How long an orphaned child still waits for the call its parent may already
 /// have originated.
 const ORPHAN_CONNECT_GRACE: Duration = Duration::from_secs(10);
+
+/// How long the parent waits for the child once it has missed the bowout: past
+/// the orphan grace, so a child that can finish on its own does.
+const MISSED_BOWOUT_CHILD_WAIT: Duration = Duration::from_secs(20);
 
 /// Bounds a `sendmsg` whose reply waits on an application, so it must exceed
 /// the longest prompt this IVR can play rather than the protocol round trip.
@@ -126,10 +142,12 @@ async fn parent() -> Result<(), Box<dyn std::error::Error>> {
     // The child never reads this pipe's contents, only its EOF. Holding the
     // write end here is what makes the parent's death observable to it without
     // a signal handler or a getppid() poll that races with the spawn.
-    let supervision = child
-        .stdin
-        .take()
-        .ok_or("child stdin was not piped")?;
+    let mut supervision = Some(
+        child
+            .stdin
+            .take()
+            .ok_or("child stdin was not piped")?,
+    );
 
     let mut lines = BufReader::new(
         child
@@ -183,10 +201,11 @@ async fn parent() -> Result<(), Box<dyn std::error::Error>> {
 
     if abandon {
         info!("IVR_ABANDON set: closing the supervision pipe, child is on its own");
-        drop(supervision);
+        drop(supervision.take());
     }
 
     let real_leg = wait_for_bowout(&mut events, &loopback_leg).await;
+    let mut child_deadline = None;
 
     match &real_leg {
         Some(uuid) => {
@@ -204,43 +223,73 @@ async fn parent() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         None => {
-            warn!("no loopback::bowout arrived; the socket application may be on the loopback leg")
+            // The child may be waiting for a connection that is never coming.
+            warn!("no loopback::bowout arrived; giving up on the child");
+            drop(supervision.take());
+            child_deadline = Some(MISSED_BOWOUT_CHILD_WAIT);
         }
     }
 
-    while let Some(line) = lines
-        .next_line()
-        .await?
-    {
-        match line.strip_prefix(RESULT_PREFIX) {
-            Some(result) => info!("child reports: {result}"),
-            None => info!("child: {line}"),
-        }
-    }
-
-    let status = child
-        .wait()
-        .await?;
-    info!("child exited: {status}");
+    // Every channel this call is known by; most are gone by the time we kill.
+    let mut channels = BTreeSet::from([loopback_leg]);
+    channels.extend(real_leg);
+    let followed = follow_child(&mut child, &mut lines, &mut channels, child_deadline).await;
 
     // The transfer sends the call somewhere with its own lifetime, so the
     // example does not leave it running on a shared switch.
-    if let Some(uuid) = real_leg {
-        if let Err(e) = client
-            .api(&format!("uuid_kill {uuid}"))
-            .await
-        {
-            warn!("could not hang up {uuid}: {}", e.display_chain());
-        }
+    for uuid in &channels {
+        hang_up(&client, uuid).await;
     }
 
     client
         .disconnect()
         .await?;
+    let status = followed?;
+    info!("child exited: {status}");
     if !status.success() {
         return Err(format!("the call's child process failed: {status}").into());
     }
     Ok(())
+}
+
+/// Relays the child's output until it exits, adding the channel it names to
+/// `channels`. A child still running at `deadline` is killed.
+async fn follow_child(
+    child: &mut Child,
+    lines: &mut Lines<BufReader<ChildStdout>>,
+    channels: &mut BTreeSet<String>,
+    deadline: Option<Duration>,
+) -> std::io::Result<ExitStatus> {
+    let relay = async {
+        while let Some(line) = lines
+            .next_line()
+            .await?
+        {
+            if let Some(uuid) = line.strip_prefix(CHANNEL_PREFIX) {
+                channels.insert(uuid.to_string());
+            }
+            match line.strip_prefix(RESULT_PREFIX) {
+                Some(result) => info!("child reports: {result}"),
+                None => info!("child: {line}"),
+            }
+        }
+        child
+            .wait()
+            .await
+    };
+    let Some(deadline) = deadline else {
+        return relay.await;
+    };
+    if let Ok(status) = tokio::time::timeout(deadline, relay).await {
+        return status;
+    }
+    warn!("child still running after {deadline:?}; killing it");
+    child
+        .kill()
+        .await?;
+    child
+        .wait()
+        .await
 }
 
 /// The surviving channel's uuid, taken from the event that names it before the
@@ -292,13 +341,7 @@ async fn child() -> Result<(), Box<dyn std::error::Error>> {
     // The socket application splits host from port on the *last* colon and
     // hands the rest to getaddrinfo, so an IPv6 literal must arrive unbracketed
     // -- the opposite of every other host:port this crate assembles.
-    let mut stdout = tokio::io::stdout();
-    stdout
-        .write_all(format!("{ADDR_PREFIX}{}:{}\n", local.ip(), local.port()).as_bytes())
-        .await?;
-    stdout
-        .flush()
-        .await?;
+    tell_parent(format!("{ADDR_PREFIX}{}:{}", local.ip(), local.port())).await?;
 
     let orphaned = watch_for_parent_exit();
 
@@ -331,6 +374,9 @@ async fn child() -> Result<(), Box<dyn std::error::Error>> {
         .unique_id()
         .ok_or("connect reply carried no unique id")?;
 
+    // Sent first: the parent needs it to hang up a call whose bowout it missed.
+    tell_parent(format!("{CHANNEL_PREFIX}{uuid}")).await?;
+
     // Landing on the loopback leg is not an error the switch reports: when
     // `find_non_loopback_bridge` finds nothing, mod_loopback runs the socket
     // application on the leg it was about to retire.
@@ -341,14 +387,19 @@ async fn child() -> Result<(), Box<dyn std::error::Error>> {
 
     let outcome = run_ivr(&client, &orphaned, &fallback, &context).await?;
 
+    tell_parent(format!("{RESULT_PREFIX}{outcome}")).await?;
+    Ok(())
+}
+
+/// One line of the child-to-parent protocol.
+async fn tell_parent(line: String) -> std::io::Result<()> {
     let mut stdout = tokio::io::stdout();
     stdout
-        .write_all(format!("{RESULT_PREFIX}{outcome}\n").as_bytes())
+        .write_all(format!("{line}\n").as_bytes())
         .await?;
     stdout
         .flush()
-        .await?;
-    Ok(())
+        .await
 }
 
 /// Runs the prompt and transfers, returning what to report upstream.
