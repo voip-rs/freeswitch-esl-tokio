@@ -422,7 +422,7 @@ async fn live_example_monitors_report_a_call() {
 async fn live_example_outbound_server_answers_a_call() {
     let (client, mut events, _permit) = connect().await;
     client
-        .subscribe_events(EventFormat::Plain, &[EslEventType::ChannelExecute])
+        .subscribe_events(EventFormat::Plain, &[EslEventType::ChannelExecuteComplete])
         .await
         .unwrap();
     let port = std::net::TcpListener::bind("[::1]:0")
@@ -441,11 +441,11 @@ async fn live_example_outbound_server_answers_a_call() {
     server
         .expect(&["session established"])
         .await;
-    // The switch discards a digit received before the greeting has started.
+    // A playback whose file the switch lacks discards the digits already received.
     let deadline = Instant::now() + EXAMPLE_TIMEOUT;
     let greeted = loop {
-        let started = EslEventType::ChannelExecute;
-        match wait_for_own_event(&mut events, &uuid, started, deadline).await {
+        let ended = EslEventType::ChannelExecuteComplete;
+        match wait_for_own_event(&mut events, &uuid, ended, deadline).await {
             Some(event) if event.header(EventHeader::Application) == Some("playback") => {
                 break true
             }
@@ -460,7 +460,7 @@ async fn live_example_outbound_server_answers_a_call() {
         .expect(&["hanging up at caller request"])
         .await;
     kill_channel(&client, &uuid).await;
-    assert!(greeted, "the greeting never started");
+    assert!(greeted, "the greeting never ended");
     sent.unwrap()
         .api_result()
         .unwrap();
