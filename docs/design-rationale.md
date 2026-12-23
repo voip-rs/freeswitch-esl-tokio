@@ -280,31 +280,6 @@ neither marker stays non-fatal there: its normal case is a returned value.
 The response type is `#[must_use]`, because dropping it discards the only report
 either half makes.
 
-## Re-exec preserves the authenticated socket across binary upgrades
-
-A production ESL daemon may keep a persistent TCP connection to
-FreeSWITCH and track live channel state (active calls, channel variables,
-timetables). A normal service restart loses the connection and all tracked
-state. The state can be rebuilt from `show channels as json`, but events
-during the reconnection gap are lost — missed hangups, missed creates, stale
-channels in the tracking map.
-
-The re-exec mechanism (`teardown_for_reexec()` + `adopt_stream_with_options()`) preserves
-the TCP socket file descriptor across `exec()`, so the new binary image
-inherits the already-authenticated, already-subscribed ESL connection. No
-events are lost because the kernel TCP receive buffer holds data during the
-brief exec window. That covers the socket and the parser's residual only —
-anything already handed to the consumer's queue dies with the process image.
-
-The drain protocol is the critical detail: the reader loop must stop at a
-clean message boundary. ESL's two-part framing means that if the parser is
-mid-body (headers consumed, waiting for body bytes), the residual would be
-a partial body without headers — corrupt and unusable. The drain logic
-continues reading until the parser returns to `WaitingForHeaders` state,
-then returns the residual bytes for the new process to pre-seed its parser.
-
-See [docs/reexec.md](docs/reexec.md) for the full API and drain protocol.
-
 ## Stop on protocol desync rather than absorb
 
 NEventSocket (.NET) is the most mature high-level ESL client and absorbs

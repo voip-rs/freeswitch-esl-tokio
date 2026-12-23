@@ -40,8 +40,7 @@ pub use reexec::ReexecHandoff;
 use auth::{authenticate, Handshake, HandshakeDeadline};
 use reader::reader_loop;
 #[cfg(unix)]
-use reexec::ReexecCaller;
-use reexec::ReexecReader;
+use reexec::ReexecSlot;
 use side_lane::SideLane;
 
 /// Connection status for ESL client
@@ -85,7 +84,8 @@ pub enum DisconnectReason {
     /// Connection rejected by ACL (`text/rude-rejection`)
     AccessDenied(String),
     /// The application dropped its [`EslEventStream`]; the reader stopped at
-    /// the next event, error or late reply it had to deliver.
+    /// the next event, error or late reply it had to deliver, or at a re-exec
+    /// teardown.
     EventStreamDropped,
 }
 
@@ -416,16 +416,22 @@ struct SharedState {
     auth_response: Option<EslResponse>,
     /// Whether this is an inbound or outbound ESL connection
     mode: ConnectionMode,
-    /// Re-exec channel caller half (taken by teardown_for_reexec)
+    /// Set while a teardown waits for the reader's answer
     #[cfg(unix)]
-    reexec: Mutex<Option<ReexecCaller>>,
+    liveness_paused: AtomicBool,
+    #[cfg(unix)]
+    reexec: ReexecSlot,
     /// Run by the reader before dispatching its next message.
     #[cfg(test)]
     induced_panic: std::sync::Mutex<Option<fn()>>,
-    /// Run by the reader once a re-exec failure has reached the teardown
-    /// caller, which may then be woken.
+    /// Run by the reader once a lost re-exec has reached the teardown caller,
+    /// which may then be woken.
     #[cfg(test)]
     after_reexec_report: std::sync::Mutex<Option<fn()>>,
+    /// Run by the reader as it takes a re-exec it will not refuse for a full
+    /// queue, before it reads anything for it.
+    #[cfg(test)]
+    reexec_accepted: std::sync::Mutex<Option<fn()>>,
     /// Run by the reader as it asks for the pending-reply lock with a reply
     /// in hand.
     #[cfg(test)]
@@ -851,11 +857,6 @@ impl EslClient {
         let (status_tx, status_rx) = watch::channel(ConnectionStatus::Connected);
         let status_rx2 = status_tx.subscribe();
 
-        #[cfg(unix)]
-        let (stop_tx, stop_rx) = oneshot::channel();
-        #[cfg(unix)]
-        let (result_tx, result_rx) = oneshot::channel();
-
         let shared = Arc::new(SharedState {
             pending_reply: Mutex::new(PendingReply::new(options.owed_replies)),
             status_tx,
@@ -868,23 +869,19 @@ impl EslClient {
             auth_response,
             mode,
             #[cfg(unix)]
-            reexec: Mutex::new(Some(ReexecCaller { stop_tx, result_rx })),
+            liveness_paused: AtomicBool::new(false),
+            #[cfg(unix)]
+            reexec: ReexecSlot::default(),
             #[cfg(test)]
             induced_panic: std::sync::Mutex::new(None),
             #[cfg(test)]
             after_reexec_report: std::sync::Mutex::new(None),
             #[cfg(test)]
+            reexec_accepted: std::sync::Mutex::new(None),
+            #[cfg(test)]
             before_reply_lock: std::sync::Mutex::new(None),
         });
         let (event_tx, event_rx) = mpsc::channel(queue_size);
-
-        #[cfg(unix)]
-        let reexec_reader = ReexecReader {
-            stop_rx,
-            result_tx: Some(result_tx),
-        };
-        #[cfg(not(unix))]
-        let reexec_reader = ReexecReader {};
 
         tokio::spawn(reader_loop(
             read_half,
@@ -892,7 +889,6 @@ impl EslClient {
             shared.clone(),
             event_tx,
             options.event_overflow,
-            reexec_reader,
         ));
 
         let stream = EslEventStream {
@@ -1164,7 +1160,13 @@ mod tests {
     }
 
     /// A client over a socket whose server end the test drives by hand.
-    async fn hand_driven_pair() -> (TcpStream, EslClient, EslEventStream) {
+    pub(super) async fn hand_driven_pair() -> (TcpStream, EslClient, EslEventStream) {
+        hand_driven_pair_with(EslConnectOptions::default()).await
+    }
+
+    pub(super) async fn hand_driven_pair_with(
+        options: EslConnectOptions,
+    ) -> (TcpStream, EslClient, EslEventStream) {
         let listener = TcpListener::bind("[::1]:0")
             .await
             .unwrap();
@@ -1176,19 +1178,19 @@ mod tests {
         let (server_stream, _) = accept_result.unwrap();
         let (client, events) = EslClient::split_and_spawn_with_options(
             client_stream.unwrap(),
-            EslParser::new(),
-            EslConnectOptions::default(),
+            EslParser::new().with_strict_header_utf8(options.strict_header_utf8()),
+            options,
             None,
             ConnectionMode::Inbound,
         );
         (server_stream, client, events)
     }
 
-    const HEARTBEAT: &str =
-        "Content-Type: text/event-plain\nContent-Length: 21\n\nEvent-Name: HEARTBEAT\n";
+    pub(super) const HEARTBEAT: &str =
+        "Content-Type: text/event-plain\nContent-Length: 22\n\nEvent-Name: HEARTBEAT\n";
 
     /// Reads one command off the server's end of a [`hand_driven_pair`].
-    async fn read_command(server: &mut TcpStream) {
+    pub(super) async fn read_command(server: &mut TcpStream) {
         use tokio::io::AsyncReadExt;
 
         let mut read = Vec::new();
@@ -1203,7 +1205,7 @@ mod tests {
         }
     }
 
-    async fn write(server: &mut TcpStream, bytes: &str) {
+    pub(super) async fn write(server: &mut TcpStream, bytes: &str) {
         use tokio::io::AsyncWriteExt;
 
         server
@@ -1212,7 +1214,7 @@ mod tests {
             .unwrap();
     }
 
-    fn api_reply(body: &str) -> String {
+    pub(super) fn api_reply(body: &str) -> String {
         format!(
             "Content-Type: api/response\nContent-Length: {}\n\n{body}",
             body.len()
@@ -1231,13 +1233,15 @@ mod tests {
         }
     }
 
-    async fn next_item(events: &mut EslEventStream) -> Option<Result<EslEvent, EslError>> {
+    pub(super) async fn next_item(
+        events: &mut EslEventStream,
+    ) -> Option<Result<EslEvent, EslError>> {
         tokio::time::timeout(Duration::from_secs(5), events.recv())
             .await
             .expect("an item or the end of the stream arrives")
     }
 
-    async fn assert_late_reply(events: &mut EslEventStream, ticket: u64, body: &str) {
+    pub(super) async fn assert_late_reply(events: &mut EslEventStream, ticket: u64, body: &str) {
         match next_item(events).await {
             Some(Err(EslError::LateReply {
                 response,
@@ -1346,62 +1350,54 @@ mod tests {
         }
     }
 
-    /// A command that reaches the writer while teardown is between its
-    /// in-flight check and the stop signal must not reach the wire: its reply
-    /// would cross the exec with nobody to pair it with.
+    /// Has the reader say when it accepts a re-exec: [`reexec_accepted`]
+    /// returns once it has.
+    #[cfg(unix)]
+    pub(super) fn watch_reexec(client: &EslClient) {
+        *client
+            .shared
+            .reexec_accepted
+            .lock()
+            .unwrap() = Some(|| {});
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn reexec_accepted(client: &EslClient) {
+        while client
+            .shared
+            .reexec_accepted
+            .lock()
+            .unwrap()
+            .is_some()
+        {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// A command that reaches the writer once teardown has made its in-flight
+    /// check must not reach the wire: its reply would cross the exec with
+    /// nobody to pair it with.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_command_racing_teardown_is_not_written() {
         use tokio::io::AsyncReadExt;
 
         let (mut server, client, _events) = hand_driven_pair().await;
-        let held = client
-            .shared
-            .reexec
-            .lock()
-            .await;
-        let teardown = tokio::spawn({
-            let client = client.clone();
-            async move {
-                client
-                    .teardown_for_reexec()
-                    .await
-            }
-        });
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while client
-                .writer
-                .try_lock()
-                .is_ok()
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("teardown holds the writer while it waits for the re-exec lock");
-        let command = tokio::spawn({
-            let client = client.clone();
-            async move {
-                client
-                    .noop()
-                    .await
-            }
-        });
-        // On this single-threaded runtime one yield runs the command up to
-        // the writer lock, where it parks.
-        tokio::task::yield_now().await;
-        assert!(!command.is_finished(), "the command did not queue");
-        drop(held);
+        // Past its check and holding the writer; the reader has not run yet.
+        let mut teardown = Box::pin(client.teardown_for_reexec());
+        let polled = futures_util::poll!(teardown.as_mut());
+        assert!(polled.is_pending(), "{polled:?}");
+        let mut command = Box::pin(client.noop());
+        let polled = futures_util::poll!(command.as_mut());
+        assert!(polled.is_pending(), "the command did not queue: {polled:?}");
 
         let handoff = tokio::time::timeout(Duration::from_secs(10), teardown)
             .await
-            .expect("teardown returns")
-            .unwrap();
+            .expect("teardown returns");
         assert!(handoff.is_ok(), "{:?}", handoff.err());
         let err = tokio::time::timeout(Duration::from_secs(5), command)
             .await
             .expect("the command returns")
-            .unwrap()
             .expect_err("the connection was handed off");
         assert!(err.is_connection_error(), "{err:?}");
         let mut buf = [0u8; 64];
@@ -1409,19 +1405,19 @@ mod tests {
         assert!(read.is_err(), "the command reached the wire: {read:?}");
     }
 
-    /// A `disconnect()` from a clone while teardown drains ends the connection
-    /// teardown is about to hand over; the handoff must be withheld, or the
+    /// A `disconnect()` from a clone while teardown waits for a body ends the
+    /// connection it is about to hand over; the handoff must be withheld, or the
     /// fd goes out with a shutdown queued behind it.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_disconnect_during_the_drain_withholds_the_handoff() {
+    async fn a_disconnect_during_the_teardown_withholds_the_handoff() {
         use tokio::io::AsyncWriteExt;
 
         let (mut server, client, mut events) = hand_driven_pair().await;
         server
             .write_all(
                 concat!(
-                    "Content-Type: text/event-plain\nContent-Length: 21\n\nEvent-Name: HEARTBEAT\n",
+                    "Content-Type: text/event-plain\nContent-Length: 22\n\nEvent-Name: HEARTBEAT\n",
                     "Content-Type: text/event-plain\nContent-Length: 4\n\n",
                 )
                 .as_bytes(),
@@ -1491,12 +1487,14 @@ mod tests {
             .expect("the shutdown succeeds");
     }
 
-    /// Starts a teardown mid-body, lets the server end the drain with `ending`
-    /// (closing the socket after it when `close`), and returns the error with
-    /// the status read the moment teardown returned. The reader stalls once it
-    /// has reported, so a status it publishes later is not there yet.
+    /// Starts a teardown with the body of `in_progress` still to come, has the
+    /// server send `ending` (closing the socket after it when `close`), and
+    /// returns the error with the status read the moment teardown returned. The
+    /// reader stalls once it has reported, so a status it publishes later is not
+    /// there yet.
     #[cfg(unix)]
     async fn status_when_teardown_fails(
+        in_progress: &str,
         ending: &'static [u8],
         close: bool,
     ) -> (EslError, ConnectionStatus) {
@@ -1511,21 +1509,14 @@ mod tests {
             // Hands the worker over first, so the woken teardown runs meanwhile.
             tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(500)))
         });
-        server
-            .write_all(
-                concat!(
-                    "Content-Type: text/event-plain\nContent-Length: 21\n\nEvent-Name: HEARTBEAT\n",
-                    "Content-Type: text/event-plain\nContent-Length: 4\n\n",
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
+        // One write: the reader takes the partial message with the heartbeat.
+        write(&mut server, &format!("{HEARTBEAT}{in_progress}")).await;
         let first = tokio::time::timeout(Duration::from_secs(5), events.recv())
             .await
             .expect("the heartbeat arrives");
         assert!(matches!(first, Some(Ok(_))), "{first:?}");
 
+        watch_reexec(&client);
         let teardown = tokio::spawn({
             let client = client.clone();
             async move {
@@ -1534,7 +1525,7 @@ mod tests {
                     .await
             }
         });
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        reexec_accepted(&client).await;
         server
             .write_all(ending)
             .await
@@ -1546,14 +1537,19 @@ mod tests {
             .await
             .expect("teardown returns")
             .unwrap()
-            .expect_err("the drain cannot finish");
+            .expect_err("the connection ends first");
         (err, client.status())
     }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_drain_cut_by_eof_is_published_before_teardown_returns() {
-        let (err, status) = status_when_teardown_fails(b"ab", true).await;
+    async fn a_body_cut_by_eof_is_published_before_teardown_returns() {
+        let (err, status) = status_when_teardown_fails(
+            "Content-Type: text/event-plain\nContent-Length: 4\n\n",
+            b"ab",
+            true,
+        )
+        .await;
         assert!(matches!(err, EslError::ReexecReaderLost { .. }), "{err:?}");
         assert_eq!(
             status,
@@ -1563,43 +1559,20 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_reader_exit_mid_drain_is_published_before_teardown_returns() {
-        let (err, status) =
-            status_when_teardown_fails(b"abcdContent-Type: text/garbage\n\n", false).await;
+    async fn a_disconnect_notice_in_progress_is_published_before_teardown_returns() {
+        let (err, status) = status_when_teardown_fails(
+            "Content-Type: text/disconnect-notice\nContent-Length: 4\n\n",
+            b"bye\n",
+            false,
+        )
+        .await;
         assert!(matches!(err, EslError::ReexecReaderLost { .. }), "{err:?}");
         assert!(
             matches!(
                 status,
-                ConnectionStatus::Disconnected(DisconnectReason::ProtocolError(_))
+                ConnectionStatus::Disconnected(DisconnectReason::ServerNotice { .. })
             ),
             "{status:?}"
-        );
-    }
-
-    /// Teardown switches liveness off before it signals the reader; a teardown
-    /// refused at that signal must leave the timeout as the caller set it.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_teardown_refused_at_the_stop_signal_restores_liveness() {
-        let (server, client, mut events) = hand_driven_pair().await;
-        client.set_liveness_timeout(Duration::from_secs(7));
-        drop(server);
-        let end = tokio::time::timeout(Duration::from_secs(5), events.recv())
-            .await
-            .expect("the reader exits on EOF");
-        assert!(end.is_none(), "{end:?}");
-
-        let err = client
-            .teardown_for_reexec()
-            .await
-            .expect_err("the reader is gone");
-        assert!(matches!(err, EslError::ReexecReaderLost { .. }), "{err:?}");
-        assert_eq!(
-            client
-                .shared
-                .liveness_timeout_ms
-                .load(Ordering::Relaxed),
-            7000
         );
     }
 }

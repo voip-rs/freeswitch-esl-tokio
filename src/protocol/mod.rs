@@ -194,6 +194,24 @@ impl EslParser {
         matches!(self.state, ParseState::WaitingForHeaders)
     }
 
+    /// Bytes still to arrive of the body being received, `None` between
+    /// messages.
+    #[cfg(unix)]
+    pub fn missing_body_bytes(&self) -> Option<usize> {
+        match &self.state {
+            ParseState::WaitingForHeaders => None,
+            ParseState::WaitingForBody(pending) => Some(
+                pending
+                    .body_length
+                    .saturating_sub(
+                        self.buffer
+                            .data()
+                            .len(),
+                    ),
+            ),
+        }
+    }
+
     /// Discard all buffered data and reset to `WaitingForHeaders`.
     ///
     /// Used after salvaging a truncated auth response where the data

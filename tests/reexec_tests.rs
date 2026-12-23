@@ -5,7 +5,7 @@ mod mock_server;
 
 use freeswitch_esl_tokio::{
     ConnectionStatus, DisconnectReason, EslClient, EslConnectOptions, EslError, EslEventType,
-    EventOverflow, DEFAULT_ESL_PASSWORD,
+    EventOverflow, ReexecRefusal, DEFAULT_ESL_PASSWORD,
 };
 use mock_server::{
     recv_event, setup_connected_pair, setup_connected_pair_with_options, setup_raw_pair,
@@ -240,17 +240,7 @@ async fn teardown_with_pending_command_fails() {
     let result = client
         .teardown_for_reexec()
         .await;
-    assert!(result.is_err());
-    match result.unwrap_err() {
-        EslError::ReexecFailed { reason, .. } => {
-            assert!(
-                reason.contains("in-flight"),
-                "unexpected reason: {}",
-                reason
-            );
-        }
-        e => panic!("expected ReexecFailed, got: {}", e),
-    }
+    assert_refused(&client, result, ReexecRefusal::CommandInFlight);
 
     // Clean up: reply to the pending command so the task completes
     mock.reply_api("OK")
@@ -413,7 +403,7 @@ async fn sequential_teardown_adopt_teardown() {
 }
 
 #[tokio::test]
-async fn teardown_wins_race_against_stalled_dispatch() {
+async fn a_stalled_dispatch_refuses_teardown_at_once() {
     use std::time::Duration;
 
     let options = EslConnectOptions::new()
@@ -423,13 +413,7 @@ async fn teardown_wins_race_against_stalled_dispatch() {
         setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
 
     let sent = 3;
-    for i in 0..sent {
-        let mut headers = HashMap::new();
-        headers.insert("Unique-ID".to_string(), format!("uuid-{}", i));
-        mock.send_event_plain("CHANNEL_CREATE", &headers)
-            .await
-            .unwrap();
-    }
+    send_numbered(&mut mock, 0..sent).await;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while client.event_stall_count() == 0 && tokio::time::Instant::now() < deadline {
@@ -437,45 +421,37 @@ async fn teardown_wins_race_against_stalled_dispatch() {
     }
     assert!(client.event_stall_count() > 0, "reader never stalled");
 
-    // The stop signal must cut the wait short rather than let teardown run out
-    // its own drain budget.
+    // Refused out of the wait, which goes on, rather than after it.
     let result = tokio::time::timeout(Duration::from_secs(3), client.teardown_for_reexec())
         .await
-        .expect("teardown did not beat the stalled dispatch");
-    let handoff = result.expect("teardown failed");
-    assert!(handoff.fd() >= 0);
+        .expect("teardown waited out the stall");
+    assert_refused(&client, result, ReexecRefusal::EventQueueFull);
+    mock.drop_connection()
+        .await;
 
     let mut received = 0u64;
-    let mut reported = 0u64;
     while let Some(item) = tokio::time::timeout(Duration::from_secs(5), events.recv())
         .await
-        .expect("the stream ends after teardown")
+        .expect("the stream ends with the connection")
     {
-        match item {
-            Ok(_) => received += 1,
-            Err(EslError::QueueFull { dropped, .. }) => reported += dropped,
-            Err(e) => panic!("unexpected error: {e}"),
-        }
+        assert_eq!(number_of(item), received);
+        received += 1;
     }
-    assert_eq!(reported, client.dropped_event_count());
-    assert_eq!(
-        received + client.dropped_event_count(),
-        sent as u64,
-        "every event is either delivered or counted as dropped"
-    );
+    assert_eq!(received, sent);
+    assert_eq!(client.dropped_event_count(), 0);
 }
 
-/// A drain the switch cuts short mid-message ends the reader; the status must
-/// say so rather than read `Connected` over a reader that is gone.
+/// The switch closes in the middle of the message teardown waits for: the status
+/// must say so rather than read `Connected` over a reader that is gone.
 #[tokio::test]
-async fn a_failed_drain_publishes_the_disconnect() {
+async fn a_message_cut_short_publishes_the_disconnect() {
     use std::time::Duration;
 
     let (mut mock, client, mut events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
     // One write: the reader takes the partial message with the heartbeat, so
-    // the drain starts mid-body.
+    // the teardown starts mid-body.
     mock.send_raw(concat!(
-        "Content-Type: text/event-plain\nContent-Length: 21\n\nEvent-Name: HEARTBEAT\n",
+        "Content-Type: text/event-plain\nContent-Length: 22\n\nEvent-Name: HEARTBEAT\n",
         "Content-Type: text/event-plain\nContent-Length: 100\n\npartial",
     ))
     .await
@@ -517,16 +493,18 @@ async fn a_failed_drain_publishes_the_disconnect() {
     assert!(end.is_none(), "{end:?}");
 }
 
-/// A reader that exits mid-drain without a result for teardown, here on a
-/// framing fault, leaves the status set by the time teardown reports it.
+/// The wait for the message in progress is bounded as a whole: a body that keeps
+/// trickling in past it refuses the teardown, and is delivered once complete.
 #[tokio::test]
-async fn a_reader_lost_mid_drain_is_published_before_teardown_returns() {
+async fn a_trickled_body_runs_out_the_wait_for_the_boundary() {
     use std::time::Duration;
 
     let (mut mock, client, mut events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
-    mock.send_raw(concat!(
-        "Content-Type: text/event-plain\nContent-Length: 21\n\nEvent-Name: HEARTBEAT\n",
-        "Content-Type: text/event-plain\nContent-Length: 4\n\n",
+    let body = "Event-Name: CHANNEL_CREATE\nUnique-ID: 0123456789\n";
+    mock.send_raw(&format!(
+        "{}Content-Type: text/event-plain\nContent-Length: {}\n\n",
+        "Content-Type: text/event-plain\nContent-Length: 22\n\nEvent-Name: HEARTBEAT\n",
+        body.len()
     ))
     .await
     .unwrap();
@@ -541,90 +519,25 @@ async fn a_reader_lost_mid_drain_is_published_before_teardown_returns() {
                 .await
         }
     });
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    // Completes the body, then a message whose framing the parser refuses.
-    mock.send_raw("abcdContent-Type: text/garbage\n\n")
-        .await
-        .unwrap();
-
-    let err = tokio::time::timeout(Duration::from_secs(10), teardown)
-        .await
-        .expect("teardown returns")
-        .unwrap()
-        .expect_err("the reader stopped mid-drain");
-    let status = client.status();
-    assert!(matches!(err, EslError::ReexecReaderLost { .. }), "{err:?}");
-    assert!(
-        matches!(
-            status,
-            ConnectionStatus::Disconnected(DisconnectReason::ProtocolError(_))
-        ),
-        "{status:?}"
-    );
-}
-
-/// A drain that outlasts teardown's own deadline is abandoned with it: the
-/// caller gets `ReexecReaderLost` with the status already saying the connection
-/// ended, and the reader stops rather than finish later as `ReexecTeardown`.
-#[tokio::test]
-async fn a_drain_past_the_teardown_deadline_is_abandoned() {
-    use std::time::Duration;
-
-    let (mut mock, client, mut events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
-    mock.send_raw(concat!(
-        "Content-Type: text/event-plain\nContent-Length: 21\n\nEvent-Name: HEARTBEAT\n",
-        "Content-Type: text/event-plain\nContent-Length: 40\n\n",
-    ))
-    .await
-    .unwrap();
-    let event = recv_event(&mut events).await;
-    assert_eq!(event.event_type(), Some(EslEventType::Heartbeat));
-
-    let teardown = tokio::spawn({
-        let client = client.clone();
-        async move {
-            client
-                .teardown_for_reexec()
-                .await
-        }
-    });
-    // Each byte lands inside the reader's per-read drain timeout, so only
-    // teardown's overall deadline ends the drain.
     let mut sent = 0;
-    while !teardown.is_finished() && sent < 30 {
+    while !teardown.is_finished() {
+        assert!(sent < 30, "the wait outlasts its deadline");
         tokio::time::sleep(Duration::from_millis(500)).await;
-        mock.send_raw("x")
+        mock.send_raw(&body[sent..=sent])
             .await
             .unwrap();
         sent += 1;
     }
-    let err = teardown
+    let refused = teardown
         .await
-        .unwrap()
-        .expect_err("the body never completed in time");
-    assert!(matches!(err, EslError::ReexecReaderLost { .. }), "{err:?}");
-    let status = client.status();
-    assert!(
-        matches!(
-            status,
-            ConnectionStatus::Disconnected(DisconnectReason::ProtocolError(_))
-        ),
-        "{status:?}"
-    );
+        .unwrap();
+    assert_refused(&client, refused, ReexecRefusal::BoundaryTimeout);
 
-    // Well inside the reader's own drain timeout, which a reader still
-    // draining would wait out.
-    let end = tokio::time::timeout(Duration::from_secs(2), async {
-        while let Some(item) = events
-            .recv()
-            .await
-        {
-            drop(item);
-        }
-    })
-    .await;
-    assert!(end.is_ok(), "the reader kept running");
-    assert_eq!(client.status(), status);
+    mock.send_raw(&body[sent..])
+        .await
+        .unwrap();
+    let event = recv_event(&mut events).await;
+    assert_eq!(event.event_type(), Some(EslEventType::ChannelCreate));
 }
 
 /// What the next process image gets: the handed-over socket, dup'ed so it
@@ -751,14 +664,17 @@ async fn an_owed_reply_not_carried_across_reexec_is_misrouted() {
     );
 }
 
-/// A refused teardown leaves the connection as it was: not a connection error,
+/// A refused teardown names its cause and leaves the connection as it was:
 /// status `Connected`, no event dropped.
 fn assert_refused(
     client: &EslClient,
     result: Result<freeswitch_esl_tokio::ReexecHandoff, EslError>,
+    expected: ReexecRefusal,
 ) {
-    let err = result.expect_err("the teardown is refused");
-    assert!(!err.is_connection_error(), "{err:?}");
+    match result.expect_err("the teardown is refused") {
+        EslError::ReexecRefused { cause, .. } => assert_eq!(cause, expected),
+        e => panic!("expected {expected:?}, got {e:?}"),
+    }
     assert_eq!(client.status(), ConnectionStatus::Connected);
     assert_eq!(client.dropped_event_count(), 0);
 }
@@ -815,7 +731,7 @@ async fn refused_on_a_full_queue_then_retried(overflow: EventOverflow, sent: u64
     let result = tokio::time::timeout(Duration::from_secs(5), client.teardown_for_reexec())
         .await
         .expect("teardown does not wait for queue space");
-    assert_refused(&client, result);
+    assert_refused(&client, result, ReexecRefusal::EventQueueFull);
 
     let mut received = Vec::new();
     let handoff = loop {
@@ -831,7 +747,7 @@ async fn refused_on_a_full_queue_then_retried(overflow: EventOverflow, sent: u64
             .await
         {
             Ok(handoff) => break handoff,
-            refused => assert_refused(&client, refused),
+            refused => assert_refused(&client, refused, ReexecRefusal::EventQueueFull),
         }
         assert!(received.len() > before, "nothing left to read, yet refused");
     };
@@ -871,10 +787,12 @@ async fn a_stalled_dispatch_refuses_teardown_until_the_queue_is_read() {
 /// of it, goes back to reading, and the message is delivered once complete.
 #[tokio::test]
 async fn a_body_that_does_not_arrive_refuses_teardown_and_is_delivered_later() {
-    let (mut mock, client, mut events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    let options = EslConnectOptions::new().with_event_queue_size(1);
+    let (mut mock, client, mut events) =
+        setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
     // One write: the reader takes the partial message with the heartbeat.
     mock.send_raw(concat!(
-        "Content-Type: text/event-plain\nContent-Length: 21\n\nEvent-Name: HEARTBEAT\n",
+        "Content-Type: text/event-plain\nContent-Length: 22\n\nEvent-Name: HEARTBEAT\n",
         "Content-Type: text/event-plain\nContent-Length: 26\n\nEvent-Name: ",
     ))
     .await
@@ -882,13 +800,16 @@ async fn a_body_that_does_not_arrive_refuses_teardown_and_is_delivered_later() {
     let event = recv_event(&mut events).await;
     assert_eq!(event.event_type(), Some(EslEventType::Heartbeat));
 
-    // Nothing is on its way, so the wait is on the clock alone.
+    // Nothing is on its way, so the wait is on the clock alone. The first
+    // refusal gives back the queue's only slot, or the second finds it full.
     tokio::time::pause();
-    let refused = client
-        .teardown_for_reexec()
-        .await;
+    for _ in 0..2 {
+        let refused = client
+            .teardown_for_reexec()
+            .await;
+        assert_refused(&client, refused, ReexecRefusal::BoundaryTimeout);
+    }
     tokio::time::resume();
-    assert_refused(&client, refused);
 
     mock.send_raw("CHANNEL_CREATE")
         .await

@@ -252,6 +252,8 @@ pub use connection::{
     EslConnectOptions, EslEventStream, EventOverflow, SwallowedEventTypes,
 };
 pub use constants::UNDEF_VALUE;
+#[cfg(unix)]
+pub use error::ReexecRefusal;
 pub use error::{AuthUserFault, CommandFailure, EslError, EslResult};
 
 /// Names a caller reaches freeswitch-types through at this root; a test build

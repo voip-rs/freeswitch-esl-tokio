@@ -3,8 +3,9 @@
 //! Demonstrates the full re-exec cycle without actually calling exec():
 //! 1. Connect to FreeSWITCH, subscribe to events
 //! 2. Teardown: stop the reader, get the fd and residual bytes
-//! 3. Adopt: reconstruct a new EslClient from the same fd
-//! 4. Verify events still flow on the adopted connection
+//! 3. Read the old event stream to its end
+//! 4. Adopt: reconstruct a new EslClient from the same fd
+//! 5. Verify events still flow on the adopted connection
 //!
 //! Requires FreeSWITCH ESL. Configure via ESL_HOST, ESL_PORT, ESL_PASSWORD env vars.
 //!
@@ -63,7 +64,6 @@ mod demo {
             .await?;
 
         expect_heartbeat(&mut events, "before teardown").await?;
-        drop(events);
 
         // Phase 2: teardown
         info!("Tearing down for re-exec...");
@@ -77,6 +77,20 @@ mod demo {
                 .residual()
                 .len()
         );
+
+        // Whatever arrived before the reader stopped is in this stream and
+        // nowhere else: exec() would discard it, so handle it all first.
+        while let Some(event) = events
+            .try_next()
+            .await?
+        {
+            info!(
+                "received before teardown: {}",
+                event
+                    .event_type()
+                    .map_or("(unlisted)", |event_type| event_type.as_str())
+            );
+        }
 
         // A real re-exec clears CLOEXEC and execs here; this one stays in the
         // process, so it dup()s past the reactor registration the old client

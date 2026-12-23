@@ -69,12 +69,13 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 2000;
 pub const MAX_EVENT_QUEUE_SIZE: usize = 1000;
 
 /// How long the reader waits on a silent socket before waking to re-check the
-/// liveness threshold and the re-exec stop signal.
+/// liveness threshold.
 pub const READER_TICK_MS: u64 = 2000;
 
-/// Maximum time (ms) to drain an in-progress message body during re-exec teardown
+/// How long a re-exec teardown waits, in all, for the rest of the message
+/// being received.
 #[cfg(unix)]
-pub const REEXEC_DRAIN_TIMEOUT_MS: u64 = 5000;
+pub const REEXEC_BOUNDARY_TIMEOUT_MS: u64 = 5000;
 
 /// The `filter delete` header mod_event_socket reads, in any case, as
 /// "every filter".

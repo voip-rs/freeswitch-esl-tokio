@@ -200,19 +200,16 @@ pub enum EslError {
     #[error("originate command refused")]
     Originate(#[from] OriginateError),
 
-    /// Re-exec teardown refused because a command was in flight. The
-    /// connection stays usable, which no other teardown failure leaves.
+    /// Re-exec teardown refused, for a cause the caller can remove before it
+    /// tries again. The connection is untouched: still up, nothing lost.
     ///
     /// Every other teardown failure is [`EslError::ReexecReaderLost`].
     #[cfg(unix)]
-    #[error("Re-exec teardown failed: {reason}")]
+    #[error("re-exec teardown refused: {cause}")]
     #[non_exhaustive]
-    ReexecFailed {
-        /// Why teardown refused.
-        reason: String,
-        /// The failure behind it, when one was reported.
-        #[source]
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    ReexecRefused {
+        /// What stands in the way.
+        cause: ReexecRefusal,
     },
 
     /// A typed header accessor rejected a value that was present on the wire.
@@ -366,19 +363,20 @@ pub enum EslError {
         seconds: u64,
     },
 
-    /// Re-exec teardown failed and the connection is over: the drain did not
-    /// finish after the reader was told to stop, the reader or the connection
-    /// was already gone (a second call included), a clone disconnected during
-    /// the drain, or a command dropped mid-write left the stream unframeable.
+    /// Re-exec teardown failed and the connection is over: it ended before the
+    /// reader reached a message boundary, it or the reader was already gone (a
+    /// second call included), the event stream was dropped, a clone
+    /// disconnected meanwhile, or a command dropped mid-write left the stream
+    /// unframeable.
     ///
     /// The status reads `Disconnected` by the time this is returned, naming
-    /// why. The one refusal that leaves the connection usable is
-    /// [`EslError::ReexecFailed`].
+    /// why. A teardown that leaves the connection usable returns
+    /// [`EslError::ReexecRefused`].
     #[cfg(unix)]
     #[error("re-exec teardown lost the reader: {reason}")]
     #[non_exhaustive]
     ReexecReaderLost {
-        /// What ended the drain.
+        /// What ended the teardown.
         reason: String,
         /// The failure behind it, when one was reported.
         #[source]
@@ -393,6 +391,33 @@ pub enum EslError {
         /// Position of the first one.
         offset: usize,
     },
+}
+
+/// Why a re-exec teardown was refused, on [`EslError::ReexecRefused`].
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReexecRefusal {
+    /// A command is waiting for its reply, or its future was dropped and the
+    /// reply is still due; or another teardown or a `disconnect()` is running.
+    CommandInFlight,
+    /// The event queue has no free slot. Read the
+    /// [`EslEventStream`](crate::EslEventStream), then try again.
+    EventQueueFull,
+    /// The rest of the message being received did not arrive in time. The
+    /// reader kept what it has and goes on reading.
+    BoundaryTimeout,
+}
+
+#[cfg(unix)]
+impl std::fmt::Display for ReexecRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::CommandInFlight => "a command is in flight",
+            Self::EventQueueFull => "the event queue is full",
+            Self::BoundaryTimeout => "the message in progress did not arrive in time",
+        })
+    }
 }
 
 /// How mod_event_socket would misread a `userauth` user, on
@@ -560,7 +585,7 @@ impl EslError {
 
     /// `true` if the session is still up and only this command failed, so the
     /// caller can retry it: `CommandTimeout`, `CommandFailed`, `UnexpectedReply`,
-    /// `QueueFull`.
+    /// `QueueFull`, and `ReexecRefused` once its cause is dealt with.
     ///
     /// `false` covers two classes [the module docs](crate::error) tell apart: a
     /// connection error, where [`Self::is_connection_error`] is `true` and the
@@ -593,7 +618,7 @@ impl EslError {
             // Per-call: don't retry the same command/originate as-is.
             EslError::Originate(_) => false,
             #[cfg(unix)]
-            EslError::ReexecFailed { .. } => false,
+            EslError::ReexecRefused { .. } => true,
             EslError::FilterDeleteAllHeader { .. } => false,
             EslError::WireTerminatorInField { .. } => false,
             EslError::UnsplittableFilterHeader { .. } => false,
@@ -653,9 +678,8 @@ impl EslError {
             EslError::InvalidHeader { .. } => true,
             EslError::HeaderParse(_) => false,
             EslError::Originate(_) => false,
-            // Refused before the stop signal: the reader still runs.
             #[cfg(unix)]
-            EslError::ReexecFailed { .. } => false,
+            EslError::ReexecRefused { .. } => false,
             EslError::FilterDeleteAllHeader { .. } => false,
             EslError::WireTerminatorInField { .. } => false,
             EslError::UnsplittableFilterHeader { .. } => false,
@@ -1154,12 +1178,11 @@ mod tests {
             (utf8_error(), true, false),
             #[cfg(unix)]
             (
-                EslError::ReexecFailed {
-                    reason: "teardown already called".into(),
-                    source: None,
+                EslError::ReexecRefused {
+                    cause: ReexecRefusal::EventQueueFull,
                 },
                 false,
-                false,
+                true,
             ),
             #[cfg(unix)]
             (
@@ -1229,8 +1252,8 @@ mod tests {
                     .expect_err("a control character is refused"),
             ),
             #[cfg(unix)]
-            EslError::ReexecFailed {
-                reason: "teardown already called".into(),
+            EslError::ReexecReaderLost {
+                reason: "read failed".into(),
                 source: Some("inner-cause".into()),
             },
         ];

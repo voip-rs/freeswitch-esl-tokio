@@ -1,12 +1,30 @@
 # Re-Exec Support for Zero-Downtime Binary Upgrades
 
+Re-exec keeps the authenticated, subscribed socket across an upgrade,
+because a reconnect loses the events fired meanwhile.
+
+1. The reader stops exactly at a message boundary. It finishes the
+   message in progress and takes nothing further off the socket.
+2. A full event queue refuses the re-exec. The connection is untouched;
+   read the queue and try again.
+3. The application processes every event in its `EslEventStream`, up to
+   `None`, before it calls `exec()`. That is its job, not the library's.
+4. Everything the switch sends after the boundary waits in the socket,
+   which the next process inherits.
+
+No byte is lost under these four rules, so nothing here compensates for
+one. Do not add a second buffer, a list of events to carry over, a
+replay, a new descriptor or a wait for queue space: each breaks a rule
+above to solve a problem the rules do not have. A teardown that cannot
+keep them is refused.
+
 ## Overview
 
 Long-running ESL daemons can upgrade their binary without dropping
 the FreeSWITCH connection. The process receives a signal (e.g. SIGUSR2),
 serializes application state, extracts the TCP socket file descriptor
 from the library, and calls `exec()`. The new binary image restores
-the connection using the preserved fd and any residual parser bytes.
+the connection using the preserved fd and the residual bytes.
 
 ## API
 
@@ -14,18 +32,26 @@ the connection using the preserved fd and any residual parser bytes.
 
 ```rust,no_run
 # #[cfg(unix)]
-# async fn demo(client: freeswitch_esl_tokio::EslClient) -> Result<(), freeswitch_esl_tokio::EslError> {
+# async fn demo(client: freeswitch_esl_tokio::EslClient, mut events: freeswitch_esl_tokio::EslEventStream) -> Result<(), freeswitch_esl_tokio::EslError> {
 let handoff = client.teardown_for_reexec().await?;
+// Every event already received is in the stream, and dies with this process.
+while let Some(item) = events.recv().await {
+    // process the event, or handle the error, as the event loop does
+    # let _ = item;
+}
 let (fd, residual, owed) = (handoff.fd(), handoff.residual(), handoff.owed_replies());
 # Ok(())
 # }
 ```
 
-Returns a `ReexecHandoff` carrying the raw socket fd, any unparsed
-bytes remaining in the parser buffer, and the number of replies the
-switch still owes for commands that timed out or were dropped. All
-three cross `exec()`. After this call:
+Returns a `ReexecHandoff` carrying the raw socket fd, the residual
+bytes, and the number of replies the switch still owes for commands
+that timed out or were dropped. All three cross `exec()`. The residual
+is the start of a message whose headers had not all arrived, usually
+empty. After this call:
 
+- The event stream yields what the reader received before it stopped,
+  then `None`.
 - The connection status is `Disconnected(ReexecTeardown)`.
 - The caller must clear `CLOEXEC` on the fd before `exec()`.
 - The caller must not drop the `EslClient` (or must `mem::forget` it)
@@ -53,71 +79,63 @@ The parser is pre-seeded with any residual bytes from the previous
 process, and the first `owed` replies are routed to the event stream
 as `LateReply`.
 
-## Drain Protocol
+## Where the reader stops
 
-When `teardown_for_reexec()` is called, the reader loop must stop at
-a clean message boundary. The ESL wire format is:
+The ESL wire format is:
 
 ```text
 [headers]\n\n[body of Content-Length bytes]
 ```
 
-Headers are consumed destructively by the parser. If we stopped while
-the parser was mid-body (headers already consumed, waiting for body
-bytes), the residual would be a partial body without its headers,
-which is corrupt and unusable.
+The parser consumes the headers before the body has arrived. Stopped
+there, it would leave a body without its headers, which the next process
+cannot parse. So the reader answers a teardown once it has dispatched
+every complete message it holds:
 
-The drain logic handles this:
+- **Between messages** it stops there. A few bytes of the next message's
+  headers may have been read: they are the residual.
+- **With a body in progress** it reads only the bytes that body lacks,
+  dispatches the message, and stops. The residual is empty.
 
-1. **Stop signal sent** to the reader loop via a oneshot channel.
-2. **Reader checks parser state** after `parse_message()` returns `None`:
-   - `WaitingForHeaders`: safe to stop. Residual bytes are a clean
-     prefix of a new message. Send them back via the result channel.
-   - `WaitingForBody`: keep reading from the socket (with a 5-second
-     drain timeout) until the body completes. Dispatch the completed
-     message normally, then stop at the next `WaitingForHeaders`.
-3. **Drain timeout** (5s, `REEXEC_DRAIN_TIMEOUT_MS`, per read): if the
-   body stops arriving, return `ReexecReaderLost` rather than hanging.
-4. **Teardown deadline** (the drain timeout plus 1s, overall): a body
-   that keeps trickling in is abandoned there. Teardown sets the status
-   to `Disconnected(ProtocolError(..))` and returns `ReexecReaderLost`;
-   the reader sees the caller gone and stops without finishing the
-   drain.
+A slot of the event queue is set aside before that body is awaited, so
+its message cannot be dropped. With no slot free, teardown is refused.
+The wait for the body is 5 seconds in all
+(`REEXEC_BOUNDARY_TIMEOUT_MS`); past it teardown is refused, and the
+reader keeps the part it has and goes on.
 
 ## Which error says the connection survived
 
-- `ReexecFailed` is the one refusal: a command in flight. The reader
-  still runs and the connection stays usable.
-- `ReexecReaderLost` is every other failure: one after the stop
-  signal, a reader or connection already gone when teardown starts (a
-  second call included), a `disconnect()` from a clone while the
-  drain runs, which withholds the fd rather than hand out one about
-  to be shut down, and a command dropped mid-write, which leaves the
-  stream unframeable and is closed. The connection is over:
-  `is_connection_error()` is true, and the status already reads
-  `Disconnected` when the error returns, naming why:
-  `ConnectionClosed` when the switch closed mid-message,
-  `ProtocolError` for a timeout or a framing fault, `IoError` for a
-  read error.
+- `ReexecRefused { cause }` leaves the connection untouched: the status
+  is `Connected`, no event was dropped, and teardown can be called again.
+  - `CommandInFlight`: the writer is held, or a reply is due to a command
+    sent on it. Wait for the command. One whose future was dropped after
+    its write counts until its reply arrives; another teardown or a
+    `disconnect()` holds the writer too.
+  - `EventQueueFull`: read the `EslEventStream`, then try again. Under
+    `EventOverflow::BlockFor` this comes at once from a reader waiting
+    for capacity, and its wait goes on with the budget it had left.
+  - `BoundaryTimeout`: the body in progress did not arrive in time.
+- `ReexecReaderLost` means the connection is over: it ended before or
+  during the call (a call after a successful teardown included), the
+  event stream was dropped, a clone called `disconnect()` meanwhile,
+  which withholds the fd rather than hand out one about to be shut down,
+  or a command was dropped mid-write, which leaves the stream unframeable
+  and is closed. `is_connection_error()` is true, and the status already
+  reads `Disconnected` when the error returns, naming why.
 
-A daemon carries on after the first and exits, or reconnects, after
-the second.
+A daemon carries on after the first and exits, or reconnects, after the
+second.
 
-Dropping the teardown future after the stop signal abandons the drain:
-nothing is handed over, and the reader ends the connection with
-`ProtocolError`.
-
-Messages completed during drain are dispatched normally to the event
-channel, so the caller receives all in-flight events.
+Dropping the teardown future before the reader has stopped leaves the
+connection running, with nothing lost. Dropped after that, the connection
+is over with `ReexecTeardown` and its socket closes with the last
+`EslClient`.
 
 ## Preconditions
 
-- **No command in-flight.** If a command holds the writer, or
-  `pending_reply` is occupied (a command was sent but the reply hasn't
-  arrived), teardown returns `ReexecFailed` at once. The caller must
-  wait for commands to complete. A command whose future was dropped
-  after its write but before its reply still counts as in flight; one
-  dropped mid-write is closed as unframeable instead.
+- **No command in flight**, as above.
+- **The event stream is still held.** Teardown fails without it and ends
+  the connection with `EventStreamDropped`.
 - **Owed replies cross the exec.** A command that timed out does not
   block teardown, but the switch still owes its reply.
   `handoff.owed_replies()` counts those not yet arrived when the reader
@@ -130,29 +148,18 @@ channel, so the caller receives all in-flight events.
   after its first command is taken as that command's reply, shifting
   every later reply by one. A caller that needs the result itself
   waits for the `LateReply` before tearing down.
-- **Single call.** Teardown takes the reexec channel from SharedState.
-  Calling it twice returns `ReexecReaderLost`, as does a call on a
-  connection that already ended.
 
 ## Race Prevention
 
 - **The writer is held** from the in-flight check to the end of
-  teardown. A command sent meanwhile waits for it, then finds the
-  connection ended and fails with `ConnectionClosed` without writing;
-  written, its reply would reach the next process with nothing to pair
-  it with.
-- **Liveness timeout** is disabled (set to 0) before sending the stop
-  signal. Otherwise, if no traffic arrives between the signal and the
-  reader processing it, the reader could exit with `HeartbeatExpired`
-  and the result channel would never be sent. A teardown refused at the
-  signal puts the caller's timeout back.
-- **Biased select** prioritizes the stop signal over socket reads, so
-  the drain begins immediately when the signal fires.
-- **A dispatch waiting on event-queue capacity** under
-  `EventOverflow::BlockFor` is cut short by the same signal, and the
-  drain itself never waits. The event the dispatch was holding is
-  discarded and counted in `dropped_event_count()`, and a consumer
-  still reading its stream gets it as `QueueFull`.
+  teardown. A command sent meanwhile waits for it. After a refusal it is
+  sent; after a teardown it finds the connection ended and fails with
+  `ConnectionClosed` without writing: written, its reply would reach the
+  next process with nothing to pair it with.
+- **The liveness check** is suspended while teardown runs, so that it
+  does not end a connection being handed over.
+- **A request comes before a socket read**, so the reader takes nothing
+  more off the socket once it sees one.
 
 ## Event Subscriptions
 
@@ -203,15 +210,18 @@ since the process exits shortly after).
 SIGUSR2 received:
   // 1. Stop accepting new work
   // 2. Wait for pending commands to complete
+  //    On EventQueueFull, read the event stream and call it again
   let handoff = client.teardown_for_reexec().await?;
   let fd = handoff.fd();
-  // 3. Serialize app state, handoff.residual() and
+  // 3. Process every event left in the stream, up to None
+  while let Some(item) = events.recv().await { /* as the event loop does */ }
+  // 4. Serialize app state, handoff.residual() and
   //    handoff.owed_replies() to disk/env
-  // 4. Clear CLOEXEC on fd
+  // 5. Clear CLOEXEC on fd
   nix::fcntl::fcntl(unsafe { BorrowedFd::borrow_raw(fd) }, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()))?;
-  // 5. mem::forget(client) to keep fd open
+  // 6. mem::forget(client) to keep fd open
   std::mem::forget(client);
-  // 6. exec()
+  // 7. exec()
 
 New process starts:
   // 1. Read fd, residual and the owed reply count from disk/env
