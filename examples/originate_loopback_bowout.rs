@@ -10,6 +10,8 @@
 //! gets its bridge from the `app=bridge:null/farend` destination form; the A
 //! leg gets its own from the `&bridge(null/nearend)` originate target.
 //!
+//! Every channel the call put up is hung up on exit, whether or not it bowed out.
+//!
 //! Usage: FREESWITCH_VERSION=1.10.12 cargo run --example originate_loopback_bowout
 //!   Configure via ESL_HOST, ESL_PORT, ESL_PASSWORD env vars; FREESWITCH_VERSION
 //!   (or ESL_BLOCK_PARSE for a dev build) is the parser revision rendered for.
@@ -17,12 +19,16 @@
 #[path = "common/block_parse.rs"]
 mod block_parse;
 mod common;
+#[path = "common/hang_up.rs"]
+mod hang_up;
 
-use freeswitch_esl_tokio::commands::UuidKill;
-// Loopback types live in the variables module, beside LoopbackVariable, rather
-// than at the crate root.
-use freeswitch_esl_tokio::variables::LoopbackChannelName;
-use freeswitch_esl_tokio::{EslEventType, EventFormat, EventHeader, HeaderLookup, Originate};
+// Loopback types live in the variables module, not at the crate root.
+use freeswitch_esl_tokio::variables::{LoopbackChannelName, LoopbackVariable};
+use freeswitch_esl_tokio::{
+    EslEvent, EslEventStream, EslEventType, EventFormat, EventHeader, HeaderLookup, Originate,
+};
+use hang_up::hang_up;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 const BOWOUT_YAML: &str = include_str!("originate_loopback_bowout.yaml");
@@ -64,11 +70,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .to_string();
     println!("A leg (loopback): {}\n", a_leg);
 
+    // The A leg takes the pair down until it bows out, and is gone after that:
+    // the real channels, learned from the events, then carry the call.
+    let mut channels = BTreeSet::from([a_leg.clone()]);
+    let watched = watch_bowout(&mut events, &a_leg, &mut channels).await;
+    for uuid in &channels {
+        hang_up(&client, uuid).await;
+    }
+
+    client
+        .disconnect()
+        .await?;
+    watched
+}
+
+/// Follows the pair until it has bowed out, adding the real channels to `channels`.
+async fn watch_bowout(
+    events: &mut EslEventStream,
+    a_leg: &str,
+    channels: &mut BTreeSet<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
     println!("=== Waiting for bowout ===");
     // Two loopback hangups carrying loopback_hangup_cause=bridge, plus the
     // uuid_bridge that joins the two surviving real channels.
     let mut resigned = Vec::new();
-    let mut spliced: Option<(String, String)> = None;
+    // Bridges between real channels, other calls' included.
+    let mut bridges = Vec::new();
+    let mut spliced = None;
 
     // Distinguished from each other so a failure below names what actually
     // happened: reporting "bowout did not happen" for a dropped connection
@@ -78,6 +106,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     while resigned.len() < 2 || spliced.is_none() {
         let evt = match tokio::time::timeout_at(deadline, events.recv()).await {
             Ok(Some(Ok(evt))) => evt,
+            // The session is still up: a dropped or unreadable event, a late reply.
+            Ok(Some(Err(e))) if !e.is_connection_error() => {
+                eprintln!("event error: {}", e.display_chain());
+                continue;
+            }
             Ok(Some(Err(e))) => {
                 gave_up = Some(format!("event stream error: {}", e.display_chain()));
                 break;
@@ -111,6 +144,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let Some(leg) = LoopbackChannelName::parse(name) else {
                     continue;
                 };
+                // The switch is shared, and other calls' pairs bow out too.
+                if !is_our_leg(&evt, a_leg) {
+                    continue;
+                }
                 println!(
                     "resigned {:<20} (leg {}) -> real channel {}",
                     name,
@@ -119,6 +156,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .other_uuid()
                         .unwrap_or("?")
                 );
+                channels.extend(
+                    resignation
+                        .other_uuid()
+                        .map(str::to_string),
+                );
                 resigned.push(name.to_string());
             }
             Some(EslEventType::ChannelBridge) => {
@@ -126,27 +168,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // loopback-b=null/farend, and finally the bowout's
                 // uuid_bridge. Only the last one has a real channel on
                 // both sides.
-                let (Some(this), Some(other)) = (
+                let (Some(this), Some(other), Some(a), Some(b)) = (
                     evt.channel_name(),
                     evt.header(EventHeader::OtherLegChannelName),
+                    evt.unique_id(),
+                    evt.header(EventHeader::OtherLegUniqueId),
                 ) else {
                     continue;
                 };
-                if LoopbackChannelName::parse(this).is_some()
-                    || LoopbackChannelName::parse(other).is_some()
-                {
-                    continue;
+                if LoopbackChannelName::parse(this).is_some() {
+                    // Named here already, so a bowout that fails leaves nothing up.
+                    if is_our_leg(&evt, a_leg) {
+                        channels.insert(b.to_string());
+                    }
+                } else if LoopbackChannelName::parse(other).is_none() {
+                    bridges.push((a.to_string(), b.to_string(), format!("{this} = {other}")));
                 }
-                let (Some(a), Some(b)) =
-                    (evt.unique_id(), evt.header(EventHeader::OtherLegUniqueId))
-                else {
-                    continue;
-                };
-                println!("bridged  {} = {}", this, other);
-                spliced = Some((a.to_string(), b.to_string()));
             }
             _ => {}
         }
+        spliced = bridges
+            .iter()
+            .find(|(a, b, _)| channels.contains(a) && channels.contains(b))
+            .cloned();
     }
 
     if let Some(reason) = gave_up {
@@ -158,34 +202,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     }
-    if resigned.len() != 2 {
-        return Err(format!("expected 2 loopback legs to resign, saw {:?}", resigned).into());
-    }
-    let Some((near, far)) = spliced else {
+    let Some((near, far, names)) = spliced else {
         return Err("no uuid_bridge between the real legs -- bowout did not happen".into());
     };
 
+    println!("bridged  {names}");
     println!("\n=== After bowout ===");
     println!(
         "the loopback pair is gone; {} talks straight to {}",
         near, far
     );
-
-    // Killing either survivor tears down what is now a plain two-party call.
-    let kill = UuidKill::new(&near);
-    match client
-        .api(&kill.to_string())
-        .await
-        .and_then(|resp| {
-            resp.api_result()
-                .map(str::to_string)
-        }) {
-        Ok(_) => println!("hung up {near}"),
-        Err(e) => eprintln!("could not hang up {near}: {}", e.display_chain()),
-    }
-
-    client
-        .disconnect()
-        .await?;
     Ok(())
+}
+
+/// Whether the event is one of the two loopback legs this run originated.
+fn is_our_leg(event: &EslEvent, a_leg: &str) -> bool {
+    event.unique_id() == Some(a_leg)
+        || event.variable(LoopbackVariable::OtherLoopbackLegUuid) == Some(a_leg)
 }
