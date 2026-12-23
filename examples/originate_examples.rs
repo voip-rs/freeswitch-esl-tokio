@@ -23,11 +23,15 @@ use std::time::Duration;
 #[path = "common/block_parse.rs"]
 mod block_parse;
 mod common;
+#[path = "common/hang_up.rs"]
+mod hang_up;
 
 use freeswitch_esl_tokio::{
-    Application, BgJobTracker, DialplanType, Endpoint, EslEventType, EventFormat, HeaderLookup,
-    Originate, SipPassthroughHeader, UuidKill, Variables, VariablesType,
+    Application, BgJobTracker, ChannelVariable, DialplanType, Endpoint, EslClient, EslEventStream,
+    EslEventType, EventFormat, HeaderLookup, Originate, SipPassthroughHeader, Variables,
+    VariablesType,
 };
+use hang_up::hang_up;
 use tracing::{error, info};
 
 /// The originate carries its own 10s timeout, so anything past this means no
@@ -343,10 +347,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
 
+    // Chosen here so the call can be hung up even if its job result never comes.
+    let call_uuid = client
+        .api("create_uuid")
+        .await?
+        .api_result()?
+        .to_string();
+    let mut vars = Variables::new(VariablesType::Default);
+    vars.insert(ChannelVariable::OriginationUuid.as_str(), &call_uuid)?;
+
     // `app=` runs the application on the far leg instead of a dialplan lookup: an
     // extension the dialplan does not define can match a catch-all to a trunk.
     let cmd = Originate::application(
-        Endpoint::Loopback(LoopbackEndpoint::new("app=echo")?),
+        Endpoint::Loopback(LoopbackEndpoint::new("app=echo")?.with_variables(vars)),
         Application::simple("park"),
     )?
     .with_cid_name("ESL Test")?
@@ -358,16 +371,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let wire = cmd.render(block_parse);
     println!("originate: {wire}");
 
+    // park never ends by itself, so the call is hung up whatever happened.
+    let outcome = watch_call(&client, &mut events, &wire, &call_uuid).await;
+    hang_up(&client, &call_uuid).await;
+    client
+        .disconnect()
+        .await?;
+    outcome
+}
+
+/// Places the call, hangs it up once it is reported created, and logs its
+/// events until it is gone.
+async fn watch_call(
+    client: &EslClient,
+    events: &mut EslEventStream,
+    wire: &str,
+    call_uuid: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     // bgapi returns immediately with a Job-UUID and the originate result
     // arrives later as a BACKGROUND_JOB event. BACKGROUND_JOB is a switch-wide
     // event, so the UUID is what makes a result ours; BgJobTracker owns that
     // bookkeeping, and reports a refused bgapi as the denial it is rather than
     // as a missing header.
     let mut jobs: BgJobTracker<()> = BgJobTracker::new();
-    jobs.bgapi(&client, &wire, ())
+    jobs.bgapi(client, wire, ())
         .await?;
 
-    let mut call_uuid: Option<String> = None;
     // Nothing guarantees the call ever produces a channel, so the loop needs an
     // end of its own.
     let deadline = tokio::time::Instant::now() + CALL_DEADLINE;
@@ -397,13 +426,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             match job.parse_body() {
                 Ok(uuid) => {
                     info!("call created: {uuid}");
-                    // park never ends by itself, so the call is ours to hang up;
-                    // the hangup and destroy events below report it going away.
-                    client
-                        .api(&UuidKill::new(uuid).to_string())
-                        .await?
-                        .api_result()?;
-                    call_uuid = Some(uuid.to_string());
+                    // The hangup and destroy events below report it going away.
+                    hang_up(client, uuid).await;
                 }
                 Err(e) => {
                     error!("originate failed: {}", e.display_chain());
@@ -428,16 +452,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(EslEventType::ChannelDestroy) => {
                 info!("channel destroyed: {uuid}");
                 // Stop once our specific channel is gone
-                if call_uuid.as_deref() == Some(uuid) {
+                if uuid == call_uuid {
                     break;
                 }
             }
             _ => {}
         }
     }
-
-    client
-        .disconnect()
-        .await?;
     Ok(())
 }
