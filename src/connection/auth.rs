@@ -3,11 +3,12 @@
 //! listing of permissions. Only a `command/reply` is accepted, and only on this
 //! path. Everywhere else a missing terminator is fatal.
 
+use std::fmt;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::time::{timeout, Instant};
-use tracing::{debug, trace, warn};
+use tracing::{debug, trace};
 
 use super::{read_into_parser, ReadStep};
 use crate::{
@@ -56,6 +57,75 @@ impl AuthMethod {
             password: Secret::new(password),
         })
     }
+}
+
+/// The permission listing of a `userauth` reply, in the order the switch
+/// writes it.
+const PERMISSION_HEADERS: [&str; 3] = ["Allowed-Events", "Allowed-API", "Allowed-LOG"];
+
+/// A `userauth` reply the switch cut to fit its 512-byte buffer, from
+/// [`EslClient::auth_truncation`](super::EslClient::auth_truncation).
+///
+/// `Display` names the headers cut short or missing, never a value.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TruncatedAuthReply {
+    reply: String,
+}
+
+impl TruncatedAuthReply {
+    /// The reply as received, up to where the switch cut it.
+    pub fn reply(&self) -> &str {
+        &self.reply
+    }
+}
+
+impl fmt::Debug for TruncatedAuthReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TruncatedAuthReply")
+            .field(
+                "bytes",
+                &self
+                    .reply
+                    .len(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for TruncatedAuthReply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "auth reply cut by the switch after {} bytes",
+            self.reply
+                .len()
+        )?;
+        let mut separator = ": ";
+        for name in PERMISSION_HEADERS {
+            let line = self
+                .reply
+                .split_inclusive('\n')
+                .find(|line| {
+                    line.split_once(':')
+                        .is_some_and(|(key, _)| key == name)
+                });
+            let state = match line {
+                Some(line) if line.ends_with('\n') => continue,
+                Some(_) => "may be cut short",
+                None => "is missing",
+            };
+            write!(f, "{separator}{name} {state}")?;
+            separator = ", ";
+        }
+        Ok(())
+    }
+}
+
+/// What a successful handshake leaves for the client's accessors.
+#[derive(Debug)]
+pub(super) struct AuthReply {
+    pub(super) response: EslResponse,
+    pub(super) truncation: Option<TruncatedAuthReply>,
 }
 
 /// The handshake's I/O: the still-unsplit stream, the parser being seeded from
@@ -134,7 +204,7 @@ pub(super) async fn authenticate(
     io: &mut Handshake<'_>,
     method: &AuthMethod,
     deadline: &HandshakeDeadline,
-) -> EslResult<EslResponse> {
+) -> EslResult<AuthReply> {
     debug!("[AUTH] Waiting for auth request from FreeSWITCH");
     let message = io
         .recv_message(deadline)
@@ -172,21 +242,14 @@ pub(super) async fn authenticate(
     .map_err(|_| deadline.expired())?
     .map_err(EslError::Io)?;
 
-    let response_msg = match io
+    let (response_msg, truncation) = match io
         .recv_message(deadline)
         .await
     {
-        Ok(msg) => msg,
+        Ok(msg) => (msg, None),
         Err(EslError::HandshakeTimeout { timeout_ms }) => {
             match salvage_truncated_auth_response(io.parser) {
-                Ok(Some(msg)) => {
-                    warn!(
-                        "FreeSWITCH sent a truncated auth response \
-                         (mod_event_socket.c reply[512] overflow). \
-                         Allowed-API/Allowed-LOG headers may be incomplete or missing."
-                    );
-                    msg
-                }
+                Ok(Some((msg, truncation))) => (msg, Some(truncation)),
                 // Nothing to salvage: the read timeout is the whole story. A
                 // salvage that refused for a named reason is that reason.
                 Ok(None) => return Err(EslError::HandshakeTimeout { timeout_ms }),
@@ -205,7 +268,10 @@ pub(super) async fn authenticate(
     }
 
     debug!("Authentication successful");
-    Ok(response)
+    Ok(AuthReply {
+        response,
+        truncation,
+    })
 }
 
 /// Salvage a truncated `userauth` response, on the auth path only.
@@ -213,7 +279,9 @@ pub(super) async fn authenticate(
 /// `mod_event_socket.c` formats the reply into `char reply[512]`; a long
 /// `Allowed-Events` list makes `switch_snprintf` truncate it, and the `\n\n`
 /// the parser waits for is never written.
-fn salvage_truncated_auth_response(parser: &mut EslParser) -> EslResult<Option<EslMessage>> {
+fn salvage_truncated_auth_response(
+    parser: &mut EslParser,
+) -> EslResult<Option<(EslMessage, TruncatedAuthReply)>> {
     if !parser.is_waiting_for_headers() {
         return Ok(None);
     }
@@ -266,10 +334,13 @@ fn salvage_truncated_auth_response(parser: &mut EslParser) -> EslResult<Option<E
 
     let message_type = MessageType::from_content_type(content_type)?;
     let message = EslMessage::new(message_type, headers, None).with_lossy_values(lossy_values);
+    let truncation = TruncatedAuthReply {
+        reply: data_str.to_string(),
+    };
 
     parser.drain_buffer();
 
-    Ok(Some(message))
+    Ok(Some((message, truncation)))
 }
 
 #[cfg(test)]
@@ -326,9 +397,10 @@ mod tests {
             .unwrap()
             .is_none());
 
-        let msg = salvage_truncated_auth_response(&mut parser)
+        let (msg, truncation) = salvage_truncated_auth_response(&mut parser)
             .unwrap()
             .expect("salvage should succeed");
+        assert_eq!(truncation.reply(), wire_data);
 
         assert_eq!(msg.message_type, MessageType::CommandReply);
         assert_eq!(
@@ -366,9 +438,10 @@ mod tests {
             .add_data(wire_data.as_bytes())
             .unwrap();
 
-        let msg = salvage_truncated_auth_response(&mut parser)
+        let (msg, truncation) = salvage_truncated_auth_response(&mut parser)
             .unwrap()
             .expect("salvage should succeed with partial line dropped");
+        assert_eq!(truncation.reply(), wire_data);
 
         assert_eq!(msg.message_type, MessageType::CommandReply);
         assert_eq!(
@@ -381,6 +454,40 @@ mod tests {
             .headers
             .header_str("Allo")
             .is_none());
+    }
+
+    /// Wherever the cut falls, the headers it touched are named and no value is.
+    #[test]
+    fn a_truncation_names_the_headers_it_touched_and_no_value() {
+        let head = "Content-Type: command/reply\nReply-Text: +OK accepted\n";
+        for (listing, want) in [
+            (
+                "Allowed-Events: s3cr3t",
+                ": Allowed-Events may be cut short, Allowed-API is missing, Allowed-LOG is missing",
+            ),
+            (
+                "Allowed-Events: s3cr3t\nAllowed-API: s3cr3t",
+                ": Allowed-API may be cut short, Allowed-LOG is missing",
+            ),
+            (
+                "Allowed-Events: s3cr3t\nAllowed-API: s3cr3t\nAllowed-L",
+                ": Allowed-LOG is missing",
+            ),
+            (
+                "Allowed-Events: s3cr3t\nAllowed-API: s3cr3t\nAllowed-LOG: true\n",
+                "",
+            ),
+        ] {
+            let truncation = TruncatedAuthReply {
+                reply: format!("{head}{listing}"),
+            };
+            let length = head.len() + listing.len();
+            assert_eq!(
+                truncation.to_string(),
+                format!("auth reply cut by the switch after {length} bytes{want}")
+            );
+            assert!(!format!("{truncation:?}").contains("s3cr3t"));
+        }
     }
 
     #[test]

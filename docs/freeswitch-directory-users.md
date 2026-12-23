@@ -62,15 +62,19 @@ Standard FreeSWITCH event types: `CHANNEL_CREATE`, `CHANNEL_DESTROY`, `CHANNEL_S
 
 Custom event subclasses from modules are also supported (see section below).
 
-**Long allow-lists corrupt the session.** mod_event_socket builds the
-`Allowed-Events` userauth response header in a fixed 512-byte buffer
-(`char event_reply[512]`). An allow-list whose names exceed that — roughly 25+
-event types, or fewer once CUSTOM subclasses like `sofia::gateway_state` are
-added — produces a truncated header that breaks the client's auth-response
-parsing and corrupts the stream. There is no per-list length check in
-FreeSWITCH. If a client needs that many events, omit `esl-allowed-events`
-entirely (the `all` default sends a short fixed header) and rely on the client's
-own `event ...` subscription to scope what it actually receives.
+**Long allow-lists truncate the `userauth` reply.** mod_event_socket formats the
+whole reply, `Allowed-Events`, `Allowed-API` and `Allowed-LOG` together, into one
+fixed 512-byte buffer (`char reply[512]`), with no length check. A list that
+overflows it — roughly 25+ event types, or fewer once CUSTOM subclasses like
+`sofia::gateway_state` are added — cuts the later headers short or off, and the
+blank line that ends the reply with them. The user is authenticated and the
+permissions apply in full; only their listing is cut. A client waiting for the
+blank line hangs, or takes what comes next for the rest of the reply.
+This crate waits out its connect timeout, keeps what arrived, and reports the cut
+through `EslClient::auth_truncation()`. Shorten the list; if a client needs that
+many events, omit `esl-allowed-events` entirely (the `all` default sends a short
+fixed header) and rely on the client's own `event ...` subscription to scope what
+it actually receives.
 
 #### esl-allowed-api
 

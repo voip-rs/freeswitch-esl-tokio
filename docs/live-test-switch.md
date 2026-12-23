@@ -111,7 +111,8 @@ bounds anything a test fails to reap.
 
 ## Directory users
 
-`live_connect_userauth_truncated_response` needs a `many-events@default` user
+`live_connect_userauth_truncated_response` and
+`live_auth_truncation_reports_the_cut_reply` need a `many-events@default` user
 whose password is `ESL_PASSWORD` and whose `esl-allowed-events` list is long enough to overflow mod_event_socket's
 512-byte reply buffer, plus:
 
@@ -120,8 +121,8 @@ whose password is `ESL_PASSWORD` and whose `esl-allowed-events` list is long eno
 <param name="esl-allowed-log" value="false"/>
 ```
 
-The test asserts the reply arrives truncated, so shortening the event list
-breaks it. See [freeswitch-directory-users.md](freeswitch-directory-users.md).
+They assert the reply arrives truncated, so shortening the event list
+breaks them. See [freeswitch-directory-users.md](freeswitch-directory-users.md).
 
 ## Outbound
 

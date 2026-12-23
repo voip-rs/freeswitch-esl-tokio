@@ -379,6 +379,72 @@ async fn live_connect_userauth_truncated_response() {
     drop(permit);
 }
 
+/// The cut `userauth` reply of the `many-events@default` user is reported, and
+/// the connection still pairs replies after it; the shared password's is whole.
+#[tokio::test]
+#[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
+async fn live_auth_truncation_reports_the_cut_reply() {
+    {
+        let (whole, _events, _permit) = connect().await;
+        assert_eq!(whole.auth_truncation(), None);
+    }
+
+    let _permit = CONN_SEMAPHORE
+        .acquire()
+        .await
+        .expect("semaphore closed");
+    let env = esl_env();
+    let (client, _events) = EslClient::connect_with_auth(
+        &env.host,
+        env.port,
+        AuthMethod::user(
+            "many-events@default",
+            env.password
+                .as_str(),
+        )
+        .expect("the user holds no colon"),
+        EslConnectOptions::new(),
+    )
+    .await
+    .expect("a cut userauth reply still authenticates");
+
+    let truncation = client
+        .auth_truncation()
+        .expect("the switch cut the reply");
+    let listing = truncation
+        .reply()
+        .split_once("Reply-Text: +OK accepted\n")
+        .expect("the reply is the switch's acceptance")
+        .1;
+    assert!(listing.starts_with("Allowed-Events: "), "{truncation}");
+    assert!(
+        !truncation
+            .reply()
+            .ends_with("\n\n"),
+        "{truncation}"
+    );
+    let shown = truncation.to_string();
+    assert!(shown.contains("Allowed-LOG is missing"), "{shown}");
+
+    let count = client
+        .api("show channels count")
+        .await
+        .unwrap();
+    assert!(
+        count
+            .body()
+            .is_some_and(|body| body.contains("total")),
+        "{count:?}"
+    );
+    let denied = client
+        .api("status")
+        .await
+        .unwrap()
+        .into_result()
+        .expect_err("status is not in the user's esl-allowed-api");
+    assert!(denied.is_permission_denied(), "{denied:?}");
+}
+
 /// Originate a loopback call into a listener of ours and accept the outbound
 /// connection it makes, `vars` set on its channel.
 async fn dial_into_us(

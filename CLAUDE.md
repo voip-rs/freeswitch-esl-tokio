@@ -301,9 +301,10 @@ it becomes indistinguishable from a missing header.
 Two carve-outs exist. Non-UTF-8 event values and bodies decode lossily with
 the wire bytes carried as data, recorded in
 [docs/design-rationale.md](docs/design-rationale.md). A `userauth` reply the
-switch truncated is salvaged on the auth path only, with a warning, recorded
-in the header of `src/connection/auth.rs`. Neither is a framing fault, and
-framing faults stay fatal.
+switch truncated is salvaged on the auth path only, with the reply as received
+carried as data (`EslClient::auth_truncation()`), recorded in the header of
+`src/connection/auth.rs`. Neither is a framing fault, and framing faults stay
+fatal.
 
 ## Warnings Ride as Data, Never as a Flag in `Result`
 

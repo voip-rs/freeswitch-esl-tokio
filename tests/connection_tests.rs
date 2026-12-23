@@ -5,8 +5,8 @@
 mod mock_server;
 
 use freeswitch_esl_tokio::{
-    ConnectionMode, EslClient, EslConnectOptions, EslError, EslEvent, EslEventStream, EslEventType,
-    EventHeader, EventOverflow, HeaderLookup, DEFAULT_ESL_PASSWORD,
+    AuthMethod, ConnectionMode, EslClient, EslConnectOptions, EslError, EslEvent, EslEventStream,
+    EslEventType, EventHeader, EventOverflow, HeaderLookup, DEFAULT_ESL_PASSWORD,
 };
 use mock_server::{
     recv_event, setup_connected_pair, setup_connected_pair_with_options, setup_raw_pair,
@@ -665,6 +665,80 @@ async fn test_connection_mode_outbound() {
 
     let (client, _events) = accept_result.unwrap();
     assert_eq!(client.connection_mode(), ConnectionMode::Outbound);
+    assert_eq!(client.auth_truncation(), None);
+}
+
+/// The `userauth` reply for a user with these permissions, cut as
+/// mod_event_socket's `reply[512]` cuts it, NUL included.
+fn userauth_reply(allowed_events: &str) -> String {
+    let mut reply = format!(
+        "~Reply-Text: +OK accepted\nAllowed-Events: {allowed_events}\n\
+         Allowed-API: show uuid_dump\nAllowed-LOG: false\n\n"
+    );
+    reply.truncate(511);
+    format!("Content-Type: command/reply\n{}", &reply[1..])
+}
+
+/// A cut `userauth` reply authenticates and is handed over whole, and the next
+/// command gets its own reply; an uncut one reports nothing.
+#[tokio::test]
+async fn a_cut_userauth_reply_is_reported_on_the_client() {
+    for (allowed_events, want) in [
+        ("HEARTBEAT".to_string(), None),
+        (
+            "sofia::gateway_state ".repeat(21),
+            Some("Allowed-API may be cut short, Allowed-LOG is missing"),
+        ),
+    ] {
+        let reply = userauth_reply(&allowed_events);
+        let (listener, port) = setup_raw_pair().await;
+        let options = EslConnectOptions::new().with_connect_timeout(Duration::from_millis(500));
+        let method = AuthMethod::user("many-events@default", DEFAULT_ESL_PASSWORD).unwrap();
+        let (connected, mut mock) = tokio::join!(
+            EslClient::connect_with_auth("localhost", port, method, options),
+            async {
+                let (stream, _) = listener
+                    .accept()
+                    .await
+                    .unwrap();
+                let mut mock = MockConnection::from_stream(stream);
+                mock.send_raw("Content-Type: auth/request\n\n")
+                    .await
+                    .unwrap();
+                mock.read_command()
+                    .await
+                    .unwrap();
+                mock.send_raw(&reply)
+                    .await
+                    .unwrap();
+                mock
+            }
+        );
+        let (client, _events) = connected.unwrap();
+
+        let truncation = client.auth_truncation();
+        assert_eq!(truncation.map(|t| t.reply()), want.map(|_| reply.as_str()));
+        if let (Some(truncation), Some(want)) = (truncation, want) {
+            let shown = truncation.to_string();
+            assert!(shown.ends_with(want), "{shown}");
+            assert!(!shown.contains("gateway_state"), "{shown}");
+        }
+
+        let (answer, ()) = tokio::join!(client.api("version"), async {
+            mock.read_command()
+                .await
+                .unwrap();
+            mock.reply_api("1.0")
+                .await
+                .unwrap();
+        });
+        assert_eq!(
+            answer
+                .unwrap()
+                .body(),
+            Some("1.0")
+        );
+    }
 }
 
 /// Send `count` CHANNEL_CREATE events carrying a sequential `Unique-ID`.

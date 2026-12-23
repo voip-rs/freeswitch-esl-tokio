@@ -249,7 +249,7 @@ pub use command::{
 pub use connection::ReexecHandoff;
 pub use connection::{
     AuthMethod, CommandTicket, ConnectionMode, ConnectionStatus, DisconnectReason, EslClient,
-    EslConnectOptions, EslEventStream, EventOverflow, SwallowedEventTypes,
+    EslConnectOptions, EslEventStream, EventOverflow, SwallowedEventTypes, TruncatedAuthReply,
 };
 pub use constants::UNDEF_VALUE;
 #[cfg(unix)]

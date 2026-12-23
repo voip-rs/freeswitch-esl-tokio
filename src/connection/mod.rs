@@ -32,12 +32,12 @@ mod reader;
 mod reexec;
 mod side_lane;
 
-pub use auth::AuthMethod;
+pub use auth::{AuthMethod, TruncatedAuthReply};
 pub use client::SwallowedEventTypes;
 #[cfg(unix)]
 pub use reexec::ReexecHandoff;
 
-use auth::{authenticate, Handshake, HandshakeDeadline};
+use auth::{authenticate, AuthReply, Handshake, HandshakeDeadline};
 use reader::reader_loop;
 #[cfg(unix)]
 use reexec::ReexecSlot;
@@ -419,8 +419,8 @@ struct SharedState {
     event_stall_count: AtomicU64,
     /// Accumulated nanoseconds spent waiting for queue capacity
     event_stall_nanos: AtomicU64,
-    /// Auth response from inbound connect (None for outbound)
-    auth_response: Option<EslResponse>,
+    /// Auth reply from inbound connect (None for outbound)
+    auth: Option<AuthReply>,
     /// Whether this is an inbound or outbound ESL connection
     mode: ConnectionMode,
     /// Set while a teardown waits for the reader's answer
@@ -734,7 +734,7 @@ impl EslClient {
         let mut parser = EslParser::new().with_strict_header_utf8(options.strict_header_utf8());
         let mut read_buffer = [0u8; SOCKET_BUF_SIZE];
 
-        let auth_response = authenticate(
+        let auth = authenticate(
             &mut Handshake {
                 stream: &mut stream,
                 parser: &mut parser,
@@ -750,7 +750,7 @@ impl EslClient {
             stream,
             parser,
             options.with_owed_replies(0),
-            Some(auth_response),
+            Some(auth),
             ConnectionMode::Inbound,
         ))
     }
@@ -858,7 +858,7 @@ impl EslClient {
         stream: TcpStream,
         parser: EslParser,
         options: EslConnectOptions,
-        auth_response: Option<EslResponse>,
+        auth: Option<AuthReply>,
         mode: ConnectionMode,
     ) -> (Self, EslEventStream) {
         let queue_size = options
@@ -879,7 +879,7 @@ impl EslClient {
             dropped_event_count: AtomicU64::new(0),
             event_stall_count: AtomicU64::new(0),
             event_stall_nanos: AtomicU64::new(0),
-            auth_response,
+            auth,
             mode,
             #[cfg(unix)]
             liveness_paused: AtomicBool::new(false),

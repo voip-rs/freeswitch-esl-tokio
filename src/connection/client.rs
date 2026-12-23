@@ -32,6 +32,7 @@ use crate::{
 use super::{
     saturating_millis, stored_millis, AbandonedMidWrite, CommandTicket, ConnectionStatus,
     DisconnectReason, EslClient, EslEventStream, Liveness, ReplyReceiver, ReplyWait,
+    TruncatedAuthReply,
 };
 
 pub(super) const ABANDONED_MID_WRITE: &str = "a command was dropped before it was fully written";
@@ -965,11 +966,41 @@ impl EslClient {
     /// Authentication response from the inbound connect handshake.
     ///
     /// For `userauth`, contains `Allowed-Events`, `Allowed-API`, and
-    /// `Allowed-LOG` headers describing the user's access policy.
+    /// `Allowed-LOG` headers describing the user's access policy, unless
+    /// [`auth_truncation`](Self::auth_truncation) says the switch cut them.
     /// Returns `None` for outbound connections (no auth handshake).
     pub fn auth_response(&self) -> Option<&EslResponse> {
         self.shared
-            .auth_response
+            .auth
+            .as_ref()
+            .map(|auth| &auth.response)
+    }
+
+    /// The `userauth` reply, if the switch cut it to fit its 512-byte buffer.
+    ///
+    /// The session is authenticated and fully usable, but
+    /// [`auth_response`](Self::auth_response) may give `Allowed-Events` or
+    /// `Allowed-API` cut short, and lack `Allowed-API` or `Allowed-LOG`: do not
+    /// read a permission's absence there as a denial. The remedy is on the
+    /// switch: shorten the user's `esl-allowed-events` list. Until then every
+    /// connect takes its whole connect timeout, since the end of the reply never
+    /// comes.
+    ///
+    /// ```rust,no_run
+    /// # fn example(client: &freeswitch_esl_tokio::EslClient) {
+    /// if let Some(truncation) = client.auth_truncation() {
+    ///     eprintln!("shorten esl-allowed-events: {truncation}");
+    /// }
+    /// # }
+    /// ```
+    ///
+    /// `None` when the reply came whole, and on a connection that did not
+    /// authenticate here: outbound, or adopted after a re-exec.
+    pub fn auth_truncation(&self) -> Option<&TruncatedAuthReply> {
+        self.shared
+            .auth
+            .as_ref()?
+            .truncation
             .as_ref()
     }
 

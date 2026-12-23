@@ -54,6 +54,11 @@ let (client, mut events) = EslClient::connect_with_auth(
     EslConnectOptions::default(),
 )
 .await?;
+// The switch cuts its reply at 512 bytes, so a long esl-allowed-events list
+// leaves auth_response() without some of the permissions.
+if let Some(truncation) = client.auth_truncation() {
+    eprintln!("{truncation}");
+}
 # let _ = (&client, &mut events);
 # Ok(())
 # }
