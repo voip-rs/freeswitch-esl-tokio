@@ -6,21 +6,26 @@
 
 mod live_common;
 
-use freeswitch_esl_tokio::EslClient;
+use freeswitch_esl_tokio::{EslClient, EslEventType, EventFormat, EventHeader};
 use live_common::{
     block_parse_under_test, channel_exists, connect, create_uuid, esl_env, kill_channel,
-    lab_lo_port,
+    lab_lo_port, wait_for_own_event,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, OnceCell};
+use tokio::time::Instant;
+use uuid::Uuid;
 
 /// Longer than any example's own deadline.
 const EXAMPLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Short of extension 9199's own hangup, which would hide a channel left up.
+const TEARDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// Builds the examples and returns their paths, which only cargo's own report gives.
 async fn example_binaries() -> &'static HashMap<String, PathBuf> {
@@ -189,20 +194,42 @@ impl Example {
 
 fn forward(pipe: impl AsyncRead + Unpin + Send + 'static, tx: mpsc::UnboundedSender<String>) {
     tokio::spawn(async move {
-        let mut lines = BufReader::new(pipe).lines();
+        let mut lines = BufReader::new(pipe).split(b'\n');
         while let Some(line) = lines
-            .next_line()
+            .next_segment()
             .await
             .unwrap()
         {
+            // A panic here would only silence the example, so bad UTF-8 is kept, lossy.
             if tx
-                .send(line)
+                .send(String::from_utf8_lossy(&line).into_owned())
                 .is_err()
             {
                 break;
             }
         }
     });
+}
+
+/// Not ignored: `forward` needs no switch.
+#[tokio::test]
+async fn forward_carries_on_past_a_line_that_is_not_utf8() {
+    let (tx, mut lines) = mpsc::unbounded_channel();
+    forward(&b"caller \xff\nnext\n"[..], tx);
+    assert_eq!(
+        lines
+            .recv()
+            .await
+            .as_deref(),
+        Some("caller \u{fffd}")
+    );
+    assert_eq!(
+        lines
+            .recv()
+            .await
+            .as_deref(),
+        Some("next")
+    );
 }
 
 /// Places a call the test names, so an example's output can be tied to it.
@@ -217,10 +244,43 @@ async fn originate(client: &EslClient, uuid: &str, dial: &str, target: &str) {
         .expect("originate failed");
 }
 
+/// One-shot examples that place calls and print no channel but their own.
+const PLACE_CALLS: [&str; 4] = [
+    "originate_loopback_yaml",
+    "originate_loopback_bowout",
+    "outbound_test",
+    "outbound_ivr_supervised",
+];
+
+fn uuids_in(output: &str) -> BTreeSet<&str> {
+    output
+        .split(|c: char| !(c.is_ascii_hexdigit() || c == '-'))
+        .filter(|word| word.len() == 36 && Uuid::parse_str(word).is_ok())
+        .collect()
+}
+
+/// Which of `uuids` are channels still up, after killing them.
+async fn reap_left_up(client: &EslClient, uuids: BTreeSet<&str>) -> Vec<String> {
+    let mut left_up = Vec::new();
+    for uuid in uuids {
+        // A channel outlives its `uuid_kill` reply by a moment.
+        let deadline = Instant::now() + TEARDOWN_GRACE;
+        while channel_exists(client, uuid).await {
+            if Instant::now() >= deadline {
+                kill_channel(client, uuid).await;
+                left_up.push(uuid.to_owned());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    left_up
+}
+
 #[tokio::test]
 #[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
 async fn live_example_one_shot_runs() {
-    let (_client, _events, _permit) = connect().await;
+    let (client, _events, _permit) = connect().await;
     let runs: [(_, &[(&str, &str)], _); 8] = [
         ("inbound_client", &[], "--- "),
         ("bgapi_bench", &[("BENCH_COUNT", "50")], "failed=0"),
@@ -251,6 +311,10 @@ async fn live_example_one_shot_runs() {
                 .await
                 .outcome()
                 .await;
+            if PLACE_CALLS.contains(&name) {
+                let left_up = reap_left_up(&client, uuids_in(&output)).await;
+                assert!(left_up.is_empty(), "{name} left {left_up:?} up:\n{output}");
+            }
             // mod_loopback may run the socket before its far leg is bridged, which the IVR refuses.
             let unbridged = output.contains("ran on the loopback leg");
             if success || !unbridged || attempts == 3 {
@@ -258,6 +322,11 @@ async fn live_example_one_shot_runs() {
             }
         };
         assert!(success, "{name} failed:\n{output}");
+        // With no channel named, the check for channels left up saw nothing.
+        assert!(
+            !PLACE_CALLS.contains(&name) || !uuids_in(&output).is_empty(),
+            "{name}: no channel in:\n{output}"
+        );
         assert!(
             output.contains(wanted),
             "{name}: no {wanted:?} in:\n{output}"
@@ -351,7 +420,11 @@ async fn live_example_monitors_report_a_call() {
 #[tokio::test]
 #[ignore = "needs a live FreeSWITCH ESL; see docs/live-test-switch.md"]
 async fn live_example_outbound_server_answers_a_call() {
-    let (client, _events, _permit) = connect().await;
+    let (client, mut events, _permit) = connect().await;
+    client
+        .subscribe_events(EventFormat::Plain, &[EslEventType::ChannelExecute])
+        .await
+        .unwrap();
     let port = std::net::TcpListener::bind("[::1]:0")
         .and_then(|free| free.local_addr())
         .unwrap()
@@ -368,8 +441,18 @@ async fn live_example_outbound_server_answers_a_call() {
     server
         .expect(&["session established"])
         .await;
-    // The server only reads digits once it has subscribed and answered.
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The switch discards a digit received before the greeting has started.
+    let deadline = Instant::now() + EXAMPLE_TIMEOUT;
+    let greeted = loop {
+        let started = EslEventType::ChannelExecute;
+        match wait_for_own_event(&mut events, &uuid, started, deadline).await {
+            Some(event) if event.header(EventHeader::Application) == Some("playback") => {
+                break true
+            }
+            Some(_) => {}
+            None => break false,
+        }
+    };
     let sent = client
         .api(&format!("uuid_recv_dtmf {uuid} 9#"))
         .await;
@@ -377,6 +460,7 @@ async fn live_example_outbound_server_answers_a_call() {
         .expect(&["hanging up at caller request"])
         .await;
     kill_channel(&client, &uuid).await;
+    assert!(greeted, "the greeting never started");
     sent.unwrap()
         .api_result()
         .unwrap();
