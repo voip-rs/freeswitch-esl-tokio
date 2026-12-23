@@ -151,9 +151,8 @@ channel, so the caller receives all in-flight events.
 - **A dispatch waiting on event-queue capacity** under
   `EventOverflow::BlockFor` is cut short by the same signal, and the
   drain itself never waits. The event the dispatch was holding is
-  discarded and counted in `dropped_event_count()`; no `QueueFull`
-  marker reaches the consumer, since that marker needs a later
-  dispatch and the process is leaving.
+  discarded and counted in `dropped_event_count()`, and a consumer
+  still reading its stream gets it as `QueueFull`.
 
 ## Event Subscriptions
 

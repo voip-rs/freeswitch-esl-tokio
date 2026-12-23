@@ -280,20 +280,6 @@ neither marker stays non-fatal there: its normal case is a returned value.
 The response type is `#[must_use]`, because dropping it discards the only report
 either half makes.
 
-## Back-pressure on the event queue is opt-in and bounded
-
-A full event queue drops the arriving event and counts it. A caller may instead have the
-reader wait for capacity, supplying the budget it will stall for; past that budget the
-drop path resumes. An unbounded wait is refused: the switch's send retries expire and
-its write site does not check the result, so a stall outliving them truncates an event
-on the wire and puts the next message's framing inside it.
-
-Waiting is sound only where the connection issues no commands, which nothing here can
-enforce. It loses the race with the re-exec stop signal and never runs during the drain,
-dropping the event it held rather than spending the teardown's budget. Errors the reader
-delivers on its way out never wait: the disconnect status publishes only once the loop
-returns.
-
 ## Re-exec preserves the authenticated socket across binary upgrades
 
 A production ESL daemon may keep a persistent TCP connection to

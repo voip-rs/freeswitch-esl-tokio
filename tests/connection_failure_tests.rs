@@ -884,6 +884,38 @@ async fn cancelled_command_reply_does_not_reach_the_next_command() {
     assert_eq!(response.reply_text(), Some("+OK reply-for-A"));
 }
 
+/// Dropping a command races the reader handing it the reply: whichever is
+/// first, the reply comes out once, as a `LateReply`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_racing_a_dropped_command_is_seen_once() {
+    let (mut mock, client, mut events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    for i in 0..500 {
+        let body = format!("reply-{i}");
+        let mut command = Box::pin(client.api("status"));
+        tokio::select! {
+            biased;
+            early = &mut command => panic!("no reply was sent: {early:?}"),
+            written = mock.read_command() => { written.unwrap(); }
+        }
+        mock.reply_api(&body)
+            .await
+            .unwrap();
+        // Spreads the drop from before the reader's read to well after it.
+        for _ in 0..(i % 100) * 100 {
+            std::hint::spin_loop();
+        }
+        drop(command);
+        let (_, _, response) = next_late_reply(&mut events).await;
+        assert_eq!(response.body(), Some(body.as_str()));
+    }
+    mock.drop_connection()
+        .await;
+    let end = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("the stream ends");
+    assert!(end.is_none(), "a reply was seen twice: {end:?}");
+}
+
 /// A reply to a dropped command that lands before any other command is sent
 /// reaches the stream too, rather than failing to send into the dropped waiter.
 #[tokio::test]

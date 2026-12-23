@@ -446,11 +446,18 @@ async fn teardown_wins_race_against_stalled_dispatch() {
     assert!(handoff.fd() >= 0);
 
     let mut received = 0u64;
-    while let Ok(Some(Ok(_))) =
-        tokio::time::timeout(Duration::from_millis(200), events.recv()).await
+    let mut reported = 0u64;
+    while let Some(item) = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .expect("the stream ends after teardown")
     {
-        received += 1;
+        match item {
+            Ok(_) => received += 1,
+            Err(EslError::QueueFull { dropped, .. }) => reported += dropped,
+            Err(e) => panic!("unexpected error: {e}"),
+        }
     }
+    assert_eq!(reported, client.dropped_event_count());
     assert_eq!(
         received + client.dropped_event_count(),
         sent as u64,

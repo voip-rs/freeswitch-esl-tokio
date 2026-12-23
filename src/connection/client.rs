@@ -31,7 +31,7 @@ use crate::{
 
 use super::{
     saturating_millis, stored_millis, AbandonedMidWrite, CommandTicket, ConnectionStatus,
-    DisconnectReason, EslClient, EslEventStream, ReplyWait,
+    DisconnectReason, EslClient, EslEventStream, ReplyReceiver, ReplyWait,
 };
 
 pub(super) const ABANDONED_MID_WRITE: &str = "a command was dropped before it was fully written";
@@ -45,8 +45,9 @@ impl EslClient {
     /// (ESL is a sequential request/response protocol).
     ///
     /// Dropping the future once the command is written keeps correlation: its
-    /// reply is still owed and arrives on the event stream as
-    /// [`EslError::LateReply`], as does that of a command that timed out.
+    /// reply, still owed or already received, arrives on the event stream as
+    /// [`EslError::LateReply`], as does that of a command that timed out. A
+    /// `select!` that takes another branch drops it that way.
     /// Dropping it while the write is still pending leaves part of the command
     /// on the wire: the next command closes the connection and returns a
     /// connection error.
@@ -105,8 +106,8 @@ impl EslClient {
         }
 
         // Set up reply channel
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
-        let written_flag = {
+        let (tx, rx) = oneshot::channel();
+        let (ticket, written_flag) = {
             let mut pending = self
                 .shared
                 .pending_reply
@@ -120,7 +121,7 @@ impl EslClient {
                 return Err(EslError::ConnectionClosed);
             }
             match pending.install(tx) {
-                Ok(flag) => flag,
+                Ok(installed) => installed,
                 Err(AbandonedMidWrite) => {
                     drop(pending);
                     return Err(self
@@ -128,6 +129,14 @@ impl EslClient {
                         .await);
                 }
             }
+        };
+
+        // Declared after the writer guard, so dropped before it: the reply is
+        // reported before another command or a teardown can take the writer.
+        let mut reply = ReplyReceiver {
+            rx,
+            ticket,
+            shared: &self.shared,
         };
 
         let wait = match wait {
@@ -181,18 +190,18 @@ impl EslClient {
         // Wait for reply from reader task (writer still locked)
         let message = tokio::select! {
             biased;
-            received = &mut rx => match received {
+            received = &mut reply.rx => match received {
                 Ok(message) => message,
                 Err(e) => {
                     debug!("pending reply channel closed: {e}");
                     return Err(EslError::ConnectionClosed);
                 }
             },
-            () = &mut ended => match self.abandon_reply(&mut rx).await {
+            () = &mut ended => match self.abandon_reply(&mut reply.rx).await {
                 Ok(message) => message,
                 Err(_) => return Err(EslError::ConnectionClosed),
             },
-            () = &mut expired => match self.abandon_reply(&mut rx).await {
+            () = &mut expired => match self.abandon_reply(&mut reply.rx).await {
                 Ok(message) => message,
                 Err(Some(ticket)) => return Err(EslError::CommandTimeout { timeout_ms, ticket }),
                 Err(None) => return Err(EslError::ConnectionClosed),
@@ -944,11 +953,11 @@ impl EslClient {
             .as_ref()
     }
 
-    /// Number of events dropped due to a full event queue.
+    /// Number of events dropped due to a full event queue, reported or not yet
+    /// as [`EslError::QueueFull`].
     pub fn dropped_event_count(&self) -> u64 {
         self.shared
-            .dropped_event_count
-            .load(Ordering::Relaxed)
+            .dropped_events()
     }
 
     /// Dispatches that had to wait for event-queue capacity.
@@ -1125,23 +1134,71 @@ async fn shutdown_after_partial_write(writer: &mut OwnedWriteHalf) {
 }
 
 impl EslEventStream {
-    /// Receive the next event, or None if the channel is closed.
+    /// Receive the next event, or `None` once the connection has ended and
+    /// everything it left was received; it stays `None` after that.
     ///
-    /// Returns `Err(EslError::QueueFull)` if events were dropped because the
-    /// application was not draining events fast enough. This is a one-time
-    /// notification per overflow episode -- subsequent calls return real events.
-    /// Parse errors from the reader task are also surfaced here, and so is a
-    /// command reply no command was waiting for, as
-    /// [`EslError::UnsolicitedReply`], or one whose command timed out or was
-    /// dropped, as [`EslError::LateReply`]; the session stays up after each.
+    /// Besides events, in the order they arrived, it returns:
+    ///
+    /// - [`EslError::QueueFull`] at the next call after events were dropped
+    ///   because the application was not draining them fast enough, with the
+    ///   number dropped since the last report. While an item is queued, one is
+    ///   returned before the next report.
+    /// - [`EslError::UnsolicitedReply`] for a command reply no command was
+    ///   waiting for, and [`EslError::LateReply`] for one whose command timed
+    ///   out or was dropped. They come ahead of events already queued.
+    /// - Parse errors from the reader task, in the place of their event.
+    ///
+    /// The session stays up after each of these.
+    ///
+    /// Cancel safe: dropping the future loses no event and no report.
     ///
     /// Matching `Some(Ok(event))` in a `while let` ends the loop on a parse
     /// error as well as on disconnect, with nothing to tell the two apart; use
     /// [`try_next`](Self::try_next) to propagate it instead.
     pub async fn recv(&mut self) -> Option<Result<EslEvent, EslError>> {
-        self.rx
-            .recv()
-            .await
+        loop {
+            if let Some(reply) = self
+                .shared
+                .side_lane
+                .pop_reply()
+            {
+                return Some(Err(reply));
+            }
+            // Reading a QueueFull frees no slot: one after another would starve
+            // the consumer of the events still queued.
+            let may_report = !self.queue_full_returned
+                || self
+                    .rx
+                    .is_empty();
+            if may_report {
+                if let Some(report) = self
+                    .shared
+                    .side_lane
+                    .take_drops(
+                        self.shared
+                            .dropped_events(),
+                    )
+                {
+                    self.queue_full_returned = true;
+                    return Some(Err(report));
+                }
+            }
+            tokio::select! {
+                biased;
+                item = self.rx.recv() => {
+                    if item.is_none() {
+                        return self
+                            .shared
+                            .side_lane
+                            .take_last(self.shared.dropped_events())
+                            .map(Err);
+                    }
+                    self.queue_full_returned = false;
+                    return item;
+                }
+                () = self.shared.side_lane.changed() => {}
+            }
+        }
     }
 
     /// The `?`-friendly form of [`recv`](Self::recv): `Ok(None)` is end of
@@ -1168,6 +1225,14 @@ impl EslEventStream {
         self.status_rx
             .borrow()
             .clone()
+    }
+}
+
+impl Drop for EslEventStream {
+    fn drop(&mut self) {
+        self.shared
+            .side_lane
+            .close();
     }
 }
 

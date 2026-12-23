@@ -1,3 +1,16 @@
+//! The task that reads the socket, and where each message goes.
+//!
+//! The event queue holds events only. A dropped-event report and a reply nobody
+//! waited for travel beside it, so neither takes the slot of an event nor is
+//! lost when the queue is full. The report therefore says how many events are
+//! missing, not where.
+//!
+//! A full queue drops the arriving event and counts it. A caller may have the
+//! reader wait instead, for a budget. An unbounded wait is refused, because the
+//! switch gives up on a blocked write and truncates the event on the wire.
+//! Waiting is sound only on a connection that sends no commands, since the same
+//! loop delivers their replies.
+
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,13 +33,15 @@ use crate::{
 use super::reexec::ReexecReader;
 #[cfg(unix)]
 use super::reexec::{Drained, REEXEC_ABANDONED};
-use super::{read_into_parser, DisconnectReason, EventOverflow, ReadStep, SharedState};
+use super::{late_reply, read_into_parser, DisconnectReason, EventOverflow, ReadStep, SharedState};
 
 /// Per-iteration view of the event channel: the overflow policy, the re-exec
 /// stop signal the wait races against, and what the wait cost.
 struct EventSink<'a> {
     tx: &'a mpsc::Sender<Result<EslEvent, EslError>>,
     overflow: EventOverflow,
+    /// The current overflow is in the log already.
+    overflow_warned: &'a mut bool,
     #[cfg(unix)]
     stop: Option<&'a mut oneshot::Receiver<()>>,
     stalled: Duration,
@@ -34,22 +49,44 @@ struct EventSink<'a> {
     stop_fired: bool,
 }
 
+impl EventSink<'_> {
+    /// A queue drained to half its size, or a queue of one drained empty, ends
+    /// the overflow before it. Read ahead of every send, the one thing that
+    /// fills the queue again.
+    fn note_queue_level(&mut self) {
+        let size = self
+            .tx
+            .max_capacity();
+        let free = self
+            .tx
+            .capacity();
+        if size - free <= size / 2 {
+            *self.overflow_warned = false;
+        }
+    }
+
+    /// Counts one item the full queue had no room for.
+    fn count_drop(&mut self, shared: &SharedState) {
+        shared.count_dropped_event();
+        if !std::mem::replace(self.overflow_warned, true) {
+            warn!("Event queue full, dropping events until the consumer catches up; dropped_event_count() keeps the total");
+        }
+    }
+}
+
 /// Hands one event (or error) to the application, returning `false` once the
 /// receiver is gone.
 ///
 /// Under [`EventOverflow::BlockFor`] a full channel parks here until capacity,
 /// the budget, or the re-exec stop signal; every other outcome drops the item
-/// and arms a `QueueFull` notice for the next dispatch to deliver.
+/// and counts it.
 #[must_use]
 async fn dispatch_event(
     sink: &mut EventSink<'_>,
     shared: &SharedState,
     item: Result<EslEvent, EslError>,
 ) -> bool {
-    if !flush_queue_full_notice(sink.tx, shared) {
-        return false;
-    }
-
+    sink.note_queue_level();
     let item = match sink
         .tx
         .try_send(item)
@@ -60,7 +97,7 @@ async fn dispatch_event(
     };
 
     let EventOverflow::BlockFor(budget) = sink.overflow else {
-        drop_event(shared);
+        sink.count_drop(shared);
         return true;
     };
 
@@ -78,7 +115,7 @@ async fn dispatch_event(
         WaitOutcome::Sent => true,
         WaitOutcome::Closed => false,
         WaitOutcome::GaveUp => {
-            drop_event(shared);
+            sink.count_drop(shared);
             true
         }
     }
@@ -156,48 +193,6 @@ fn finish_without_permit(
     }
 }
 
-/// Deliver an armed `QueueFull` notice, returning `false` once the receiver is
-/// gone. Never waits: the notice is a marker, not a loss if it lands late.
-#[must_use]
-fn flush_queue_full_notice(
-    event_tx: &mpsc::Sender<Result<EslEvent, EslError>>,
-    shared: &SharedState,
-) -> bool {
-    use std::sync::atomic::Ordering;
-
-    if !shared
-        .queue_full_notice_armed
-        .load(Ordering::Relaxed)
-    {
-        return true;
-    }
-    match event_tx.try_send(Err(EslError::QueueFull)) {
-        Ok(()) => {
-            shared
-                .queue_full_notice_armed
-                .store(false, Ordering::Relaxed);
-            true
-        }
-        Err(mpsc::error::TrySendError::Closed(_)) => false,
-        Err(mpsc::error::TrySendError::Full(_)) => true,
-    }
-}
-
-fn drop_event(shared: &SharedState) {
-    use std::sync::atomic::Ordering;
-
-    shared
-        .dropped_event_count
-        .fetch_add(1, Ordering::Relaxed);
-    // Once per run: the notice, once delivered, re-arms the next one.
-    if !shared
-        .queue_full_notice_armed
-        .swap(true, Ordering::Relaxed)
-    {
-        warn!("Event queue full, dropping events until the consumer catches up; dropped_event_count() keeps the total");
-    }
-}
-
 fn record_stall(shared: &SharedState, elapsed: Duration) {
     use std::sync::atomic::Ordering;
 
@@ -217,18 +212,19 @@ fn record_stall(shared: &SharedState, elapsed: Duration) {
 /// disconnect status only once the loop has returned, so waiting would leave
 /// the connection reading as live with nothing left to revive it.
 fn dispatch_notice(
-    event_tx: &mpsc::Sender<Result<EslEvent, EslError>>,
+    sink: &mut EventSink<'_>,
     shared: &SharedState,
     item: Result<EslEvent, EslError>,
 ) -> bool {
-    if !flush_queue_full_notice(event_tx, shared) {
-        return false;
-    }
-    match event_tx.try_send(item) {
+    sink.note_queue_level();
+    match sink
+        .tx
+        .try_send(item)
+    {
         Ok(()) => true,
         Err(mpsc::error::TrySendError::Closed(_)) => false,
         Err(mpsc::error::TrySendError::Full(_)) => {
-            drop_event(shared);
+            sink.count_drop(shared);
             true
         }
     }
@@ -331,7 +327,7 @@ async fn dispatch_parsed_event(
             Some(Err(e)) => {
                 warn!("Unknown event content type: {}", e);
                 if !dispatch_notice(
-                    sink.tx,
+                    sink,
                     shared,
                     Err(EslError::InvalidEventFormat {
                         format: e
@@ -356,23 +352,6 @@ async fn dispatch_parsed_event(
     ControlFlow::Continue(())
 }
 
-/// Hands a reply no command is awaiting to the caller, who alone can tell what
-/// the switch answered. Called with the pending-reply lock released, since the
-/// dispatch may wait for queue capacity.
-async fn dispatch_reply_report(
-    error: EslError,
-    shared: &SharedState,
-    sink: &mut EventSink<'_>,
-) -> ControlFlow<DisconnectReason> {
-    // Display names the content type and lengths, never the text.
-    warn!("{error}; delivered on the event stream");
-    if !dispatch_event(sink, shared, Err(error)).await {
-        debug!("Event channel closed, reader exiting");
-        return ControlFlow::Break(DisconnectReason::EventStreamDropped);
-    }
-    ControlFlow::Continue(())
-}
-
 /// Routes one parsed message to the event channel or to the waiting command.
 ///
 /// `Break` ends the reader loop, carrying the same reason its exits return.
@@ -391,12 +370,8 @@ async fn dispatch_message(
                 .pending_reply
                 .lock()
                 .await;
-            let late = |ticket, message| EslError::LateReply {
-                response: Box::new(EslResponse::from_message(message)),
-                ticket,
-            };
             let report = if let Some(ticket) = pending.take_owed() {
-                late(ticket, message)
+                late_reply(ticket, message)
             } else if let Some(waiter) = pending
                 .waiting
                 .take()
@@ -407,7 +382,7 @@ async fn dispatch_message(
                     .send(message)
                 {
                     Ok(()) => return ControlFlow::Continue(()),
-                    Err(message) => late(waiter.ticket, message),
+                    Err(message) => late_reply(waiter.ticket, message),
                 }
             } else {
                 EslError::UnsolicitedReply {
@@ -415,7 +390,11 @@ async fn dispatch_message(
                 }
             };
             drop(pending);
-            return dispatch_reply_report(report, shared, sink).await;
+            if !shared.report_stray_reply(report) {
+                debug!("Event stream dropped, reader exiting");
+                return ControlFlow::Break(DisconnectReason::EventStreamDropped);
+            }
+            ControlFlow::Continue(())
         }
         MessageType::Disconnect => {
             let disposition = message
@@ -441,7 +420,7 @@ async fn dispatch_message(
                 .unwrap_or_else(|| "rude-rejection without body".to_string());
             warn!("Rude rejection from server: {}", reason);
             if !dispatch_notice(
-                sink.tx,
+                sink,
                 shared,
                 Err(EslError::AccessDenied {
                     reason: reason.clone(),
@@ -456,11 +435,7 @@ async fn dispatch_message(
             // sync, so the session cannot be trusted to continue.
             let reason = "unsolicited auth/request received after authentication".to_string();
             warn!("{reason}");
-            if !dispatch_notice(
-                sink.tx,
-                shared,
-                Err(EslError::protocol_error(reason.clone())),
-            ) {
+            if !dispatch_notice(sink, shared, Err(EslError::protocol_error(reason.clone()))) {
                 debug!("Event channel closed before the desync error was delivered");
             }
             ControlFlow::Break(DisconnectReason::ProtocolError(reason))
@@ -657,6 +632,7 @@ async fn reader_loop_inner(
 ) -> DisconnectReason {
     let mut read_buffer = [0u8; SOCKET_BUF_SIZE];
     let mut last_recv = Instant::now();
+    let mut overflow_warned = false;
     #[cfg(unix)]
     let mut draining = false;
 
@@ -669,6 +645,7 @@ async fn reader_loop_inner(
                 #[cfg(unix)]
                 let mut sink = EventSink {
                     tx: event_tx,
+                    overflow_warned: &mut overflow_warned,
                     overflow: if draining {
                         EventOverflow::DropIncoming
                     } else {
@@ -685,6 +662,7 @@ async fn reader_loop_inner(
                 #[cfg(not(unix))]
                 let mut sink = EventSink {
                     tx: event_tx,
+                    overflow_warned: &mut overflow_warned,
                     overflow,
                     stalled: Duration::ZERO,
                 };

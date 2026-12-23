@@ -143,5 +143,6 @@ async fn a_reply_recovered_after_the_end_is_logged_without_its_text() {
         .filter(|line| line.contains("late api/response for command #"))
         .collect();
     assert_eq!(reported.len(), 1, "{text}");
+    assert!(reported[0].contains("not delivered"), "{text}");
     assert!(!text.contains("guard-body-sentinel"), "{text}");
 }

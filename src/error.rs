@@ -185,9 +185,16 @@ pub enum EslError {
     #[error("Connection closed by FreeSWITCH")]
     ConnectionClosed,
 
-    /// Event queue full
-    #[error("Event queue is full - dropping events")]
-    QueueFull,
+    /// The event queue was full and events were dropped, on a connection that
+    /// is still up. It says how many are missing, not where: events queued
+    /// before the loss can follow it.
+    #[error("event queue full, {dropped} event(s) dropped")]
+    #[non_exhaustive]
+    QueueFull {
+        /// Events dropped since the last `QueueFull`; the values add up to
+        /// [`EslClient::dropped_event_count`](crate::EslClient::dropped_event_count).
+        dropped: u64,
+    },
 
     /// Originate command builder error
     #[error("originate command refused")]
@@ -321,7 +328,7 @@ pub enum EslError {
     },
 
     /// The reply to a command that returned [`EslError::CommandTimeout`] with
-    /// the same `ticket`, or whose future was dropped while it waited. The
+    /// the same `ticket`, or whose future was dropped before it returned. The
     /// command ran on the switch and this is its result; later replies still
     /// correlate.
     ///
@@ -329,9 +336,11 @@ pub enum EslError {
     /// order. Neither did a command ended by the connection status changing,
     /// which fails with `ConnectionClosed`: after `disconnect()` the reader
     /// still runs until EOF and can deliver its reply here. A reply owed from
-    /// before a re-exec carries a ticket no command of this process held. Like
-    /// any stream item, it is dropped and counted when the event queue is full
-    /// under `EventOverflow::DropIncoming`.
+    /// before a re-exec carries a ticket no command of this process held.
+    ///
+    /// It takes no slot of the event queue, so a full one never drops it. Once
+    /// the event stream was dropped or has returned `None`, nothing can receive
+    /// it and it is only logged.
     #[error(
         "late {} for command {ticket} (reply text {} bytes, body {} bytes)",
         reply_content_type(response),
@@ -568,7 +577,7 @@ impl EslError {
             EslError::CommandTimeout { .. } => true,
             EslError::CommandFailed { .. } => true,
             EslError::UnexpectedReply { .. } => true,
-            EslError::QueueFull => true,
+            EslError::QueueFull { .. } => true,
             // Parse/protocol failures: correctness over recovery — never
             // hand back partial data, never paper over wire-format breaks.
             EslError::ProtocolError { .. } => false,
@@ -631,7 +640,7 @@ impl EslError {
             EslError::CommandFailed { .. } => false,
             EslError::UnexpectedReply { .. } => false,
             EslError::CommandTimeout { .. } => false,
-            EslError::QueueFull => false,
+            EslError::QueueFull { .. } => false,
             // An event body that did not decode leaves the framing intact.
             EslError::InvalidEventFormat { .. } => false,
             EslError::JsonError(_) => false,
@@ -847,7 +856,7 @@ mod tests {
 
     #[test]
     fn queue_full_is_recoverable() {
-        assert!(EslError::QueueFull.is_recoverable());
+        assert!(EslError::QueueFull { dropped: 1 }.is_recoverable());
     }
 
     #[test]
@@ -916,7 +925,7 @@ mod tests {
 
     #[test]
     fn non_command_failure_not_permission_denied() {
-        assert!(!EslError::QueueFull.is_permission_denied());
+        assert!(!EslError::QueueFull { dropped: 1 }.is_permission_denied());
         assert!(!EslError::AccessDenied {
             reason: "ACL".into()
         }
@@ -1044,7 +1053,7 @@ mod tests {
 
     #[test]
     fn non_command_failed_variants_do_not_classify() {
-        assert_eq!(EslError::QueueFull.command_failure(), None);
+        assert_eq!(EslError::QueueFull { dropped: 1 }.command_failure(), None);
         assert_eq!(
             EslError::CommandTimeout {
                 timeout_ms: 10,

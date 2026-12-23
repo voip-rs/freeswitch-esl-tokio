@@ -30,6 +30,7 @@ mod auth;
 mod client;
 mod reader;
 mod reexec;
+mod side_lane;
 
 pub use auth::AuthMethod;
 pub use client::SwallowedEventTypes;
@@ -41,6 +42,7 @@ use reader::reader_loop;
 #[cfg(unix)]
 use reexec::ReexecCaller;
 use reexec::ReexecReader;
+use side_lane::SideLane;
 
 /// Connection status for ESL client
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,7 +323,7 @@ impl PendingReply {
     fn install(
         &mut self,
         tx: oneshot::Sender<EslMessage>,
-    ) -> Result<Arc<AtomicBool>, AbandonedMidWrite> {
+    ) -> Result<(CommandTicket, Arc<AtomicBool>), AbandonedMidWrite> {
         if let Some(abandoned) = self
             .waiting
             .take()
@@ -336,8 +338,9 @@ impl PendingReply {
                 .push_back(abandoned.ticket);
         }
         let written = Arc::new(AtomicBool::new(false));
+        let ticket = CommandTicket(self.next_ticket);
         self.waiting = Some(Waiter {
-            ticket: CommandTicket(self.next_ticket),
+            ticket,
             tx,
             written: written.clone(),
         });
@@ -345,7 +348,7 @@ impl PendingReply {
         self.next_ticket = self
             .next_ticket
             .wrapping_add(1);
-        Ok(written)
+        Ok((ticket, written))
     }
 }
 
@@ -356,6 +359,38 @@ struct Waiter {
     /// Set with no await point after the write completes, so a future
     /// dropped after its write cannot leave it unset.
     written: Arc<AtomicBool>,
+}
+
+/// The command's end of the reply channel. The reader may have put the reply
+/// in it when the command's future is dropped; it is then reported late.
+struct ReplyReceiver<'a> {
+    rx: oneshot::Receiver<EslMessage>,
+    ticket: CommandTicket,
+    shared: &'a SharedState,
+}
+
+impl Drop for ReplyReceiver<'_> {
+    fn drop(&mut self) {
+        // Closed first: from here the reader keeps the reply and reports it.
+        self.rx
+            .close();
+        if let Ok(message) = self
+            .rx
+            .try_recv()
+        {
+            // Logged either way.
+            let _delivered = self
+                .shared
+                .report_stray_reply(late_reply(self.ticket, message));
+        }
+    }
+}
+
+fn late_reply(ticket: CommandTicket, message: EslMessage) -> EslError {
+    EslError::LateReply {
+        response: Box::new(EslResponse::from_message(message)),
+        ticket,
+    }
 }
 
 /// A command's future was dropped before its bytes all reached the socket.
@@ -370,8 +405,7 @@ struct SharedState {
     liveness_timeout_ms: AtomicU64,
     /// Command response timeout in milliseconds (0 = none)
     command_timeout_ms: AtomicU64,
-    /// Set when events have been dropped due to a full queue
-    queue_full_notice_armed: AtomicBool,
+    side_lane: SideLane,
     /// Total count of dropped events
     dropped_event_count: AtomicU64,
     /// Dispatches that had to wait for queue capacity
@@ -413,6 +447,35 @@ impl SharedState {
                 true
             })
     }
+
+    /// Hands a reply no command is awaiting to the caller, who alone can tell
+    /// what the switch answered. `false` when the event stream is gone.
+    #[must_use]
+    fn report_stray_reply(&self, reply: EslError) -> bool {
+        // Display names the content type and lengths, never the text.
+        let described = reply.to_string();
+        let delivered = self
+            .side_lane
+            .push_reply(reply);
+        if delivered {
+            warn!("{described}; delivered on the event stream");
+        } else {
+            warn!("{described}; not delivered, the event stream has ended");
+        }
+        delivered
+    }
+
+    fn count_dropped_event(&self) {
+        self.dropped_event_count
+            .fetch_add(1, Ordering::Relaxed);
+        self.side_lane
+            .wake();
+    }
+
+    fn dropped_events(&self) -> u64 {
+        self.dropped_event_count
+            .load(Ordering::Relaxed)
+    }
 }
 
 /// What the reader does when the event queue is full.
@@ -425,9 +488,10 @@ impl SharedState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum EventOverflow {
-    /// Drop the arriving event, count it, and arm an `EslError::QueueFull`
-    /// notice for the consumer. A reply delivered on the stream
-    /// (`LateReply`, `UnsolicitedReply`) is dropped the same way.
+    /// Drop the arriving event and count it; [`EslEventStream::recv`] reports
+    /// the count as `EslError::QueueFull`. A reply delivered on the stream
+    /// (`LateReply`, `UnsolicitedReply`) takes no slot and is never dropped
+    /// for a full queue.
     #[default]
     DropIncoming,
     /// Wait up to this long for capacity, then fall back to `DropIncoming`.
@@ -567,14 +631,23 @@ impl std::fmt::Debug for EslClient {
 ///
 /// Receives events from the background reader task via an mpsc channel.
 ///
-/// Events are delivered as `Result<EslEvent, EslError>`. An `Err(EslError::QueueFull)`
-/// indicates that one or more events were dropped because the application fell behind.
-/// It rides the next successful dispatch, so a burst that ends with the queue still
-/// full reports nothing in-band: [`EslClient::dropped_event_count`] is the reliable
-/// count. [`EventOverflow`] trades those drops for a bounded stall.
+/// Events are delivered as `Result<EslEvent, EslError>`. An
+/// `Err(EslError::QueueFull { dropped, .. })` says how many events were dropped
+/// because the application fell behind. It comes at the next [`recv`](Self::recv),
+/// ahead of the events still queued; while any are, one is returned before the
+/// next report. Every drop is reported once, so the values add up to
+/// [`EslClient::dropped_event_count`]. [`EventOverflow`] trades those drops for a
+/// bounded stall.
+///
+/// A reply no command was waiting for ([`EslError::LateReply`],
+/// [`EslError::UnsolicitedReply`]) also comes ahead of the queued events, however
+/// full the queue is.
 pub struct EslEventStream {
     rx: mpsc::Receiver<Result<EslEvent, EslError>>,
     status_rx: watch::Receiver<ConnectionStatus>,
+    shared: Arc<SharedState>,
+    /// The last `QueueFull` returned has had no queued item after it.
+    queue_full_returned: bool,
 }
 
 impl std::fmt::Debug for EslEventStream {
@@ -786,7 +859,7 @@ impl EslClient {
             status_tx,
             liveness_timeout_ms: AtomicU64::new(0),
             command_timeout_ms: AtomicU64::new(DEFAULT_COMMAND_TIMEOUT_MS),
-            queue_full_notice_armed: AtomicBool::new(false),
+            side_lane: SideLane::default(),
             dropped_event_count: AtomicU64::new(0),
             event_stall_count: AtomicU64::new(0),
             event_stall_nanos: AtomicU64::new(0),
@@ -820,15 +893,17 @@ impl EslClient {
             reexec_reader,
         ));
 
+        let stream = EslEventStream {
+            rx: event_rx,
+            status_rx: status_rx2,
+            shared: shared.clone(),
+            queue_full_returned: false,
+        };
+
         let client = EslClient {
             writer: Arc::new(Mutex::new(write_half)),
             shared,
             status_rx,
-        };
-
-        let stream = EslEventStream {
-            rx: event_rx,
-            status_rx: status_rx2,
         };
 
         (client, stream)
@@ -1243,6 +1318,30 @@ mod tests {
         drop(server);
         let end = next_item(&mut events).await;
         assert!(end.is_none(), "reported once: {end:?}");
+    }
+
+    /// The consumer can empty the queue and wait between the reader finding it
+    /// full and counting the event it dropped.
+    #[tokio::test]
+    async fn a_drop_counted_while_recv_waits_wakes_it() {
+        let (_server, client, mut events) = hand_driven_pair().await;
+        // The second report follows the first with nothing queued between.
+        for expected in [1, 2] {
+            let mut waiting = Box::pin(events.recv());
+            assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+            for _ in 0..expected {
+                client
+                    .shared
+                    .count_dropped_event();
+            }
+            let item = tokio::time::timeout(Duration::from_secs(5), waiting)
+                .await
+                .expect("the drop wakes recv()");
+            match item {
+                Some(Err(EslError::QueueFull { dropped })) => assert_eq!(dropped, expected),
+                other => panic!("expected QueueFull, got {other:?}"),
+            }
+        }
     }
 
     /// A command that reaches the writer while teardown is between its

@@ -268,7 +268,7 @@ async fn test_url_decoded_headers() {
 /// Events a `QueueFull` item stands for, `None` for any other item.
 fn reported_drops(item: &Result<EslEvent, EslError>) -> Option<u64> {
     match item {
-        Err(EslError::QueueFull) => Some(1),
+        Err(EslError::QueueFull { dropped, .. }) => Some(*dropped),
         _ => None,
     }
 }
@@ -486,6 +486,119 @@ async fn reported_drops_add_up_to_the_count() {
     assert_eq!(received, 3);
     assert_eq!(client.dropped_event_count(), 1 + 6 + 2);
     assert_eq!(reported, client.dropped_event_count());
+}
+
+/// A caller polling `recv()` inside a `select!` cancels it at every turn. Each
+/// event is received once and in order or reported dropped, and each stray
+/// reply is received once and in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recv_cancelled_at_every_turn_loses_nothing() {
+    const SENT: u64 = 200;
+    let options = EslConnectOptions::new().with_event_queue_size(4);
+    let (mut mock, client, mut events) =
+        setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
+    let switch = tokio::spawn(async move {
+        for i in 0..SENT {
+            mock.send_event_plain("CHANNEL_CREATE", [("Unique-ID", i.to_string())])
+                .await
+                .unwrap();
+            mock.reply_api(&i.to_string())
+                .await
+                .unwrap();
+        }
+        mock.drop_connection()
+            .await;
+    });
+
+    let mut cancelled = 0u64;
+    let mut reported = 0;
+    let mut received: Vec<u64> = Vec::new();
+    let mut replies: Vec<u64> = Vec::new();
+    let drained = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let item = tokio::select! {
+                biased;
+                item = events.recv() => item,
+                () = tokio::task::yield_now() => {
+                    cancelled += 1;
+                    continue;
+                }
+            };
+            match item {
+                None => break,
+                Some(Err(EslError::UnsolicitedReply { response, .. })) => replies.push(
+                    response
+                        .body()
+                        .expect("the reply has a body")
+                        .parse()
+                        .expect("the number parses"),
+                ),
+                Some(item) => match reported_drops(&item) {
+                    Some(dropped) => reported += dropped,
+                    None => received.push(sequence_number(item)),
+                },
+            }
+        }
+    });
+    drained
+        .await
+        .expect("the stream ends");
+    switch
+        .await
+        .unwrap();
+
+    assert!(cancelled > 0, "no recv() was cancelled");
+    assert_eq!(replies, (0..SENT).collect::<Vec<_>>());
+    assert!(
+        received.is_sorted_by(|a, b| a < b),
+        "out of order: {received:?}"
+    );
+    assert_eq!(received.len() as u64 + reported, SENT);
+    assert_eq!(reported, client.dropped_event_count());
+}
+
+/// What the lane still holds at the end comes before `None`, which stays.
+#[tokio::test]
+async fn the_end_of_the_stream_follows_every_report_and_stays() {
+    let options = EslConnectOptions::new().with_event_queue_size(1);
+    let (mut mock, client, mut events) =
+        setup_connected_pair_with_options(DEFAULT_ESL_PASSWORD, options).await;
+    send_numbered_events(&mut mock, 2).await;
+    barrier(&mut mock, &client).await;
+    let first = next_item(&mut events, "QueueFull").await;
+    assert_eq!(reported_drops(&first), Some(1), "{first:?}");
+    // Dropped behind a report already returned, with an event still queued.
+    send_numbered_events(&mut mock, 2).await;
+    mock.drop_connection()
+        .await;
+    while client.is_connected() {
+        tokio::task::yield_now().await;
+    }
+
+    assert_eq!(drops_before_event(&mut events, "uuid-0").await, 0);
+    let last = next_item(&mut events, "QueueFull").await;
+    assert_eq!(reported_drops(&last), Some(2), "{last:?}");
+    for _ in 0..3 {
+        let end = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .expect("an ended stream does not wait");
+        assert!(end.is_none(), "{end:?}");
+    }
+}
+
+/// The stream outlives the last client without holding the socket open.
+#[tokio::test]
+async fn an_event_stream_alone_does_not_keep_the_socket_open() {
+    let (mut mock, client, _events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    drop(client);
+    let read = tokio::time::timeout(Duration::from_secs(5), mock.read_command())
+        .await
+        .expect("the switch sees the client close");
+    assert_eq!(
+        read.unwrap_err()
+            .kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
 }
 
 #[tokio::test]

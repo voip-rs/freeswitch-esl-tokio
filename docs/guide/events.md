@@ -259,11 +259,17 @@ let options = EslConnectOptions::new()
     .with_event_overflow(EventOverflow::BlockFor(Duration::from_secs(10)));
 ```
 
-`DropIncoming`, the default, discards the arriving event, counts it in
-`dropped_event_count()`, and arms one `EslError::QueueFull` item that the
-consumer sees on the stream. That item rides the *next* successful dispatch,
-so a burst ending with the queue still full reports nothing in band — read the
-counter, not the marker.
+`DropIncoming`, the default, discards the arriving event and counts it in
+`dropped_event_count()`. The next `recv()` returns
+`EslError::QueueFull { dropped, .. }`, with the number of events dropped since
+the last one, so the values add up to the counter. It comes ahead of the events
+still in the queue: it says how many are missing, not where. While events are
+queued, one is returned before the next `QueueFull`, so a consumer that stays
+behind keeps receiving.
+
+A reply no command was waiting for (`EslError::LateReply`,
+`EslError::UnsolicitedReply`) takes no slot in that queue. A full one neither
+drops it nor delays it, and `recv()` returns it ahead of the queued events.
 
 `BlockFor` instead parks the reader until capacity, up to the budget, and only
 then drops. `event_stall_count()` and `event_stall_duration()` report the
