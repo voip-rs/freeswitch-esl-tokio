@@ -62,15 +62,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let (client, mut events) = EslClient::connect("localhost", 8021, "ClueCon").await?;
 
-    // No CHANNEL_CREATE: it fires before the reply carries the UUID to match on.
     client.subscribe_events(EventFormat::Plain, &[
         EslEventType::BackgroundJob,
         EslEventType::ChannelState,
         EslEventType::ChannelDestroy,
     ]).await?;
 
+    // Name the call before placing it. The job result carries the UUID too, but
+    // the switch does not order it before the call's own events.
+    let call_uuid = client.api("create_uuid").await?.api_result()?.to_string();
+    let mut vars = Variables::new(VariablesType::Default);
+    vars.insert(ChannelVariable::OriginationUuid.as_str(), &call_uuid)?;
+
     let cmd = Originate::inline(
-        Endpoint::SofiaGateway(SofiaGateway::new("my_provider", "18005551234")?),
+        Endpoint::SofiaGateway(
+            SofiaGateway::new("my_provider", "18005551234")?.with_variables(vars),
+        ),
         [
             Application::new(
                 "playback",
@@ -86,16 +93,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut jobs: BgJobTracker<()> = BgJobTracker::new();
     jobs.bgapi(&client, &cmd.render(block_parse), ()).await?;
 
-    let call_uuid = loop {
-        let Some(event) = events.try_next().await? else {
-            return Ok(());
-        };
-        if let Some(((), job)) = jobs.try_complete(&event) {
-            break job.parse_body()?.to_string();
-        }
-    };
-
     while let Some(event) = events.try_next().await? {
+        if let Some(((), job)) = jobs.try_complete(&event) {
+            // An originate the switch refused ends here, with its -ERR.
+            job.parse_body()?;
+            continue;
+        }
         if event.unique_id() != Some(call_uuid.as_str()) {
             continue;
         }
