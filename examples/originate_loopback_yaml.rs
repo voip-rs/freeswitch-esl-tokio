@@ -15,16 +15,19 @@
 //!   Requires FreeSWITCH with `mod_loopback` and extension 9199 in context
 //!   `test` (answer + echo).
 
-use freeswitch_esl_tokio::commands::{UuidGetVar, UuidKill};
+use freeswitch_esl_tokio::commands::UuidGetVar;
 use freeswitch_esl_tokio::variables::LoopbackVariable;
 #[path = "common/block_parse.rs"]
 mod block_parse;
 mod common;
+#[path = "common/hang_up.rs"]
+mod hang_up;
 
 use freeswitch_esl_tokio::{
-    ChannelVariable, EslClient, EslEventType, EslResult, EventFormat, HeaderLookup, Originate,
-    UNDEF_VALUE,
+    ChannelVariable, EslClient, EslEventStream, EslEventType, EslResult, EventFormat, HeaderLookup,
+    Originate, UNDEF_VALUE,
 };
+use hang_up::hang_up;
 use std::time::Duration;
 
 /// The originate has already answered by the time we get here, so the two
@@ -89,10 +92,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("=== Channels ===");
     println!("A leg (originate result): {}", a_leg);
 
+    // Hanging up the A leg tears the pair down, and the pair is parked: it has
+    // to happen however the inspection goes.
+    let inspected = inspect_pair(&client, &mut events, &a_leg).await;
+    println!();
+    hang_up(&client, &a_leg).await;
+
+    client
+        .disconnect()
+        .await?;
+
+    if !inspected? {
+        return Err("some variables did not reach both legs".into());
+    }
+    Ok(())
+}
+
+/// Prints the pair's events and variables; `false` if a variable is missing.
+async fn inspect_pair(
+    client: &EslClient,
+    events: &mut EslEventStream,
+    a_leg: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
     // mod_loopback cross-links the pair with this variable.
     let b_leg = getvar(
-        &client,
-        &a_leg,
+        client,
+        a_leg,
         LoopbackVariable::OtherLoopbackLegUuid.as_str(),
     )
     .await?
@@ -139,8 +164,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("\n=== Variables on both legs ===");
     let mut all_present = true;
     for (name, expected) in EXPECTED_VARS {
-        for (leg, uuid) in [("A", &a_leg), ("B", &b_leg)] {
-            let got = getvar(&client, uuid, name).await?;
+        for (leg, uuid) in [("A", a_leg), ("B", b_leg.as_str())] {
+            let got = getvar(client, uuid, name).await?;
             let ok = got.as_deref() == Some(*expected);
             all_present &= ok;
             println!(
@@ -160,34 +185,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ChannelVariable::CallerIdName,
         ChannelVariable::CallerIdNumber,
     ] {
-        let value = getvar(&client, &b_leg, name.as_str()).await?;
+        let value = getvar(client, &b_leg, name.as_str()).await?;
         println!(
             "  {:<18} = {:?}",
             name.as_str(),
             value.unwrap_or_else(|| "<unset>".into())
         );
     }
-
-    // Hanging up the A leg tears the pair down. A teardown that failed is worth
-    // saying so: the pair outliving the run leaks a channel on the switch.
-    let kill = UuidKill::new(&a_leg);
-    match client
-        .api(&kill.to_string())
-        .await
-        .and_then(|resp| {
-            resp.api_result()
-                .map(str::to_string)
-        }) {
-        Ok(_) => println!("\nhung up {a_leg}"),
-        Err(e) => eprintln!("\ncould not hang up {a_leg}: {}", e.display_chain()),
-    }
-
-    client
-        .disconnect()
-        .await?;
-
-    if !all_present {
-        return Err("some variables did not reach both legs".into());
-    }
-    Ok(())
+    Ok(all_present)
 }
