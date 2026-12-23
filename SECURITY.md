@@ -16,12 +16,12 @@ advisory unless you ask otherwise.
 
 | Version | Supported |
 | --- | --- |
-| 2.x | yes |
-| 1.x | security fixes only |
-| < 1.0 | no |
+| 3.x | yes |
+| 2.x | security fixes only |
+| < 2.0 | no |
 
-Pre-release versions (`-beta.N`) are not supported; report against the latest
-release.
+Pre-release versions (`-beta.N`, `-rc.N`) are not supported; report against the
+latest release.
 
 ## Scope
 
