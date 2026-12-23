@@ -494,7 +494,9 @@ pub enum EventOverflow {
     /// for a full queue.
     #[default]
     DropIncoming,
-    /// Wait up to this long for capacity, then fall back to `DropIncoming`.
+    /// Wait up to this long for capacity, the budget of one stall. Once it runs
+    /// out, arriving events are dropped and counted without waiting until one
+    /// fits again; the next full queue then has the whole budget.
     ///
     /// A budget near the switch's own send-retry window trades a counted loss
     /// for a truncated event on the wire: `switch_socket_send` gives up after

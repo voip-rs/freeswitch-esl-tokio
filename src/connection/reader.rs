@@ -6,10 +6,11 @@
 //! missing, not where.
 //!
 //! A full queue drops the arriving event and counts it. A caller may have the
-//! reader wait instead, for a budget. An unbounded wait is refused, because the
-//! switch gives up on a blocked write and truncates the event on the wire.
-//! Waiting is sound only on a connection that sends no commands, since the same
-//! loop delivers their replies.
+//! reader wait instead, for a budget that covers one stall: once it runs out,
+//! events are dropped without waiting until one fits again. An unbounded wait is
+//! refused, because the switch gives up on a blocked write and truncates the
+//! event on the wire. Waiting is sound only on a connection that sends no
+//! commands, since the same loop delivers their replies.
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -35,6 +36,8 @@ use super::reexec::ReexecReader;
 use super::reexec::{Drained, REEXEC_ABANDONED};
 use super::{late_reply, read_into_parser, DisconnectReason, EventOverflow, ReadStep, SharedState};
 
+type QueueItem = Result<EslEvent, EslError>;
+
 /// Per-iteration view of the event channel: the overflow policy, the re-exec
 /// stop signal the wait races against, and what the wait cost.
 struct EventSink<'a> {
@@ -42,6 +45,8 @@ struct EventSink<'a> {
     overflow: EventOverflow,
     /// The current overflow is in the log already.
     overflow_warned: &'a mut bool,
+    /// A wait ran out its budget and no item has fitted since.
+    gave_up: &'a mut bool,
     #[cfg(unix)]
     stop: Option<&'a mut oneshot::Receiver<()>>,
     stalled: Duration,
@@ -50,6 +55,19 @@ struct EventSink<'a> {
 }
 
 impl EventSink<'_> {
+    /// Queues `item`, or says why it did not go in.
+    fn try_send(&mut self, item: QueueItem) -> Option<mpsc::error::TrySendError<QueueItem>> {
+        self.note_queue_level();
+        let refused = self
+            .tx
+            .try_send(item)
+            .err();
+        if refused.is_none() {
+            *self.gave_up = false;
+        }
+        refused
+    }
+
     /// A queue drained to half its size, or a queue of one drained empty, ends
     /// the overflow before it. Read ahead of every send, the one thing that
     /// fills the queue again.
@@ -78,27 +96,22 @@ impl EventSink<'_> {
 /// receiver is gone.
 ///
 /// Under [`EventOverflow::BlockFor`] a full channel parks here until capacity,
-/// the budget, or the re-exec stop signal; every other outcome drops the item
-/// and counts it.
+/// the stall's budget, or the re-exec stop signal; every other outcome drops
+/// the item and counts it.
 #[must_use]
-async fn dispatch_event(
-    sink: &mut EventSink<'_>,
-    shared: &SharedState,
-    item: Result<EslEvent, EslError>,
-) -> bool {
-    sink.note_queue_level();
-    let item = match sink
-        .tx
-        .try_send(item)
-    {
-        Ok(()) => return true,
-        Err(mpsc::error::TrySendError::Closed(_)) => return false,
-        Err(mpsc::error::TrySendError::Full(item)) => item,
+async fn dispatch_event(sink: &mut EventSink<'_>, shared: &SharedState, item: QueueItem) -> bool {
+    let item = match sink.try_send(item) {
+        None => return true,
+        Some(mpsc::error::TrySendError::Closed(_)) => return false,
+        Some(mpsc::error::TrySendError::Full(item)) => item,
     };
 
-    let EventOverflow::BlockFor(budget) = sink.overflow else {
-        sink.count_drop(shared);
-        return true;
+    let budget = match sink.overflow {
+        EventOverflow::BlockFor(budget) if !*sink.gave_up => budget,
+        _ => {
+            sink.count_drop(shared);
+            return true;
+        }
     };
 
     // Counted before the wait, so a consumer can see it is stalled right now
@@ -115,6 +128,7 @@ async fn dispatch_event(
         WaitOutcome::Sent => true,
         WaitOutcome::Closed => false,
         WaitOutcome::GaveUp => {
+            *sink.gave_up = true;
             sink.count_drop(shared);
             true
         }
@@ -211,19 +225,11 @@ fn record_stall(shared: &SharedState, elapsed: Duration) {
 /// The reader's last deliveries go out here: `reader_loop` publishes the
 /// disconnect status only once the loop has returned, so waiting would leave
 /// the connection reading as live with nothing left to revive it.
-fn dispatch_notice(
-    sink: &mut EventSink<'_>,
-    shared: &SharedState,
-    item: Result<EslEvent, EslError>,
-) -> bool {
-    sink.note_queue_level();
-    match sink
-        .tx
-        .try_send(item)
-    {
-        Ok(()) => true,
-        Err(mpsc::error::TrySendError::Closed(_)) => false,
-        Err(mpsc::error::TrySendError::Full(_)) => {
+fn dispatch_notice(sink: &mut EventSink<'_>, shared: &SharedState, item: QueueItem) -> bool {
+    match sink.try_send(item) {
+        None => true,
+        Some(mpsc::error::TrySendError::Closed(_)) => false,
+        Some(mpsc::error::TrySendError::Full(_)) => {
             sink.count_drop(shared);
             true
         }
@@ -633,6 +639,7 @@ async fn reader_loop_inner(
     let mut read_buffer = [0u8; SOCKET_BUF_SIZE];
     let mut last_recv = Instant::now();
     let mut overflow_warned = false;
+    let mut gave_up = false;
     #[cfg(unix)]
     let mut draining = false;
 
@@ -646,6 +653,7 @@ async fn reader_loop_inner(
                 let mut sink = EventSink {
                     tx: event_tx,
                     overflow_warned: &mut overflow_warned,
+                    gave_up: &mut gave_up,
                     overflow: if draining {
                         EventOverflow::DropIncoming
                     } else {
@@ -663,6 +671,7 @@ async fn reader_loop_inner(
                 let mut sink = EventSink {
                     tx: event_tx,
                     overflow_warned: &mut overflow_warned,
+                    gave_up: &mut gave_up,
                     overflow,
                     stalled: Duration::ZERO,
                 };

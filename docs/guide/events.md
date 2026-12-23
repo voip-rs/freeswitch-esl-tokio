@@ -272,7 +272,9 @@ A reply no command was waiting for (`EslError::LateReply`,
 drops it nor delays it, and `recv()` returns it ahead of the queued events.
 
 `BlockFor` instead parks the reader until capacity, up to the budget, and only
-then drops. `event_stall_count()` and `event_stall_duration()` report the
+then drops. The budget covers one stall: once it runs out, events are dropped
+without waiting until one fits again, so a stuck consumer holds the reader up
+for one budget and not one per event. `event_stall_count()` and `event_stall_duration()` report the
 waiting; read both, since one long stall and many short ones share a total and
 mean different things. The count rises when the wait starts, so a consumer can
 tell it is stalled right now.
