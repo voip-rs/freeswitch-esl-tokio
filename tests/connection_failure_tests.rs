@@ -1581,6 +1581,28 @@ async fn assert_disconnect_reaches_the_switch(client: &EslClient, mock: &mut Moc
     assert_eq!(client.status(), ended_by);
 }
 
+/// The switch closed first and the socket is already gone on its side.
+#[tokio::test]
+async fn disconnect_after_the_switch_closed_is_ok() {
+    let (mock, client, mut events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    mock.drop_connection()
+        .await;
+    assert_eq!(
+        status_once_closed(&client, &mut events).await,
+        ConnectionStatus::Disconnected(DisconnectReason::ConnectionClosed)
+    );
+    for _ in 0..3 {
+        client
+            .disconnect()
+            .await
+            .expect("there is nothing left to shut down");
+    }
+    assert_eq!(
+        client.status(),
+        ConnectionStatus::Disconnected(DisconnectReason::ConnectionClosed)
+    );
+}
+
 /// The first call gave up waiting for the writer, held by a command.
 #[tokio::test]
 async fn disconnect_after_a_dropped_disconnect_closes_the_socket() {

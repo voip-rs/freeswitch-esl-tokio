@@ -1061,21 +1061,28 @@ impl EslClient {
     /// before closing the socket, so callers can distinguish client-initiated
     /// disconnects from server-initiated ones. A command in flight sees the
     /// status change and gives up the writer, failing with a connection error.
+    /// The event stream goes on until the peer closes its side in turn.
     ///
-    /// On a connection that had already ended this returns `Ok` and leaves the
-    /// socket alone: after a re-exec teardown it belongs to the next process.
+    /// On a connection that had already ended the status keeps its reason and
+    /// the socket is shut down all the same. The one exception is a re-exec
+    /// teardown: the socket belongs to the next process, and this returns `Ok`
+    /// without touching it.
+    ///
+    /// Returns [`EslError::Io`] when the shutdown itself fails. A repeated call,
+    /// or one on a socket the peer has already closed, is `Ok`.
     pub async fn disconnect(&self) -> EslResult<()> {
         info!("Client requested disconnect");
-        if !self
-            .shared
-            .publish_disconnect(DisconnectReason::ClientRequested)
-        {
-            return Ok(());
-        }
+        self.shared
+            .publish_disconnect(DisconnectReason::ClientRequested);
         let mut writer = self
             .writer
             .lock()
             .await;
+        // Read once the writer is held: a teardown publishes before it lets go.
+        #[cfg(unix)]
+        if self.status() == ConnectionStatus::Disconnected(DisconnectReason::ReexecTeardown) {
+            return Ok(());
+        }
         writer
             .shutdown()
             .await

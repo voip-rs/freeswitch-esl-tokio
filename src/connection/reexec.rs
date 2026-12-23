@@ -318,19 +318,16 @@ impl EslClient {
         use std::os::unix::io::AsRawFd;
 
         const ENDED: &str = "the connection already ended";
-        let in_flight = || EslError::ReexecRefused {
-            cause: ReexecRefusal::CommandInFlight,
-        };
 
-        if !self.is_connected() {
-            return Err(lost(ENDED));
-        }
         // Held to the end: a command written after the in-flight check would
         // leave its reply to the next process image.
         let mut writer = self
             .writer
             .try_lock()
-            .map_err(|_| in_flight())?;
+            .map_err(|_| self.refused(ReexecRefusal::CommandInFlight))?;
+        if !self.is_connected() {
+            return Err(lost(ENDED));
+        }
         let unwritten = match &self
             .shared
             .pending_reply
@@ -344,7 +341,7 @@ impl EslClient {
                     .written
                     .load(Ordering::Acquire) =>
             {
-                return Err(in_flight())
+                return Err(self.refused(ReexecRefusal::CommandInFlight))
             }
             Some(_) => true,
         };
@@ -852,6 +849,19 @@ mod tests {
             .publish_disconnect(DisconnectReason::ClientRequested);
         drop(held);
         let result = teardown.await;
+        assert!(
+            matches!(result, Err(EslError::ReexecReaderLost { .. })),
+            "{result:?}"
+        );
+
+        // As a disconnect() closing the socket holds it.
+        let _held = client
+            .writer
+            .lock()
+            .await;
+        let result = client
+            .teardown_for_reexec()
+            .await;
         assert!(
             matches!(result, Err(EslError::ReexecReaderLost { .. })),
             "{result:?}"
