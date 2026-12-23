@@ -130,6 +130,10 @@ while let Some(event) = events.try_next().await? {
 # }
 ```
 
+The tracker names each job before sending it. A `bgapi()` that timed out, was dropped or lost its connection may still have run, so its job stays tracked and can complete later, on the next connection too: `iter()` names such jobs, and `retain()` evicts those that never complete. A refused command leaves nothing tracked.
+
+To name a job without the tracker, pass `BgApiOptions::new().with_job_uuid(id)?` to `bgapi_with_options()`.
+
 ## Outbound mode
 
 FreeSWITCH connects to your application via the `socket` dialplan app. After accepting, send `connect` to establish the session:

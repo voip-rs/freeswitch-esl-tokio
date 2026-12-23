@@ -534,7 +534,7 @@ impl EslCommand {
     /// Reject every user-supplied field that would break the line framing.
     ///
     /// Runs before any formatting so no half-built command reaches the wire.
-    fn validate(&self) -> EslResult<()> {
+    pub(crate) fn validate(&self) -> EslResult<()> {
         match self {
             EslCommand::Auth { password } => validate_wire_text(&password.0, "password"),
             EslCommand::UserAuth { user, password } => {

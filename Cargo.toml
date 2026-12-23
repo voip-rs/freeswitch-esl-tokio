@@ -50,6 +50,7 @@ quick-xml = "0.43"
 percent-encoding = "2"
 tracing = "0.1"
 futures-util = "0.3"
+uuid = { version = "1.26", default-features = false, features = ["v4"] }
 
 [dev-dependencies]
 freeswitch-esl-tokio = { path = ".", features = ["test-util"] }

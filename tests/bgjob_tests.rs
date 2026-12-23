@@ -3,9 +3,10 @@
 
 mod mock_server;
 
-use freeswitch_esl_tokio::mock::{MockBackgroundJob, MockConnection};
+use freeswitch_esl_tokio::mock::{requested_job_uuid, MockBackgroundJob, MockConnection};
 use freeswitch_esl_tokio::{BgJobTracker, EslError, EslEventStream, DEFAULT_ESL_PASSWORD};
 use mock_server::{recv_event, setup_connected_pair};
+use std::collections::HashSet;
 use std::time::Duration;
 
 /// Sends `tracker.bgapi("status")` and closes the connection once the switch
@@ -133,4 +134,69 @@ async fn a_refused_bgapi_leaves_nothing_tracked() {
         .expect_err("the connection has ended");
     assert!(matches!(err, EslError::NotConnected), "{err:?}");
     assert_untracked(&tracker, &err);
+}
+
+/// A reply naming another job, or none, is a fault that names both, and the
+/// context is still there to move.
+#[tokio::test]
+async fn a_reply_for_another_job_uuid_is_a_protocol_error() {
+    for replied in [Some("somebody-elses-job"), None] {
+        let (mut mock, client, _events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+        let mut tracker = BgJobTracker::new();
+        let (mismatched, command) = tokio::join!(tracker.bgapi(&client, "status", "ctx"), async {
+            let command = mock
+                .read_command()
+                .await
+                .unwrap();
+            match replied {
+                Some(job_uuid) => {
+                    mock.reply_bgapi(job_uuid)
+                        .await
+                }
+                None => {
+                    mock.reply_ok()
+                        .await
+                }
+            }
+            .unwrap();
+            command
+        });
+        let sent = requested_job_uuid(&command).expect("the command names its job");
+        let err = mismatched.expect_err("the switch answered for another job");
+        assert!(matches!(err, EslError::ProtocolError { .. }), "{err:?}");
+        let shown = err.to_string();
+        assert!(shown.contains(sent), "{shown}");
+        if let Some(replied) = replied {
+            assert!(shown.contains(replied), "{shown}");
+            assert!(!tracker.is_pending(replied), "{shown}");
+        }
+        assert_eq!(tracker.pending_count(), 1);
+        assert_eq!(tracker.cancel(sent), Some("ctx"));
+    }
+}
+
+/// Two jobs never share a name, or one's result would complete the other.
+#[tokio::test]
+async fn every_bgapi_runs_under_its_own_job_uuid() {
+    let (mut mock, client, _events) = setup_connected_pair(DEFAULT_ESL_PASSWORD).await;
+    let mut tracker = BgJobTracker::new();
+    let mut returned = HashSet::new();
+    for _ in 0..3 {
+        let (sent, ()) = tokio::join!(tracker.send(&client, "status"), async {
+            let command = mock
+                .read_command()
+                .await
+                .unwrap();
+            let job_uuid = requested_job_uuid(&command).expect("the command names its job");
+            mock.reply_bgapi(job_uuid)
+                .await
+                .unwrap();
+        });
+        returned.insert(sent.unwrap());
+    }
+    assert_eq!(returned.len(), 3);
+    assert_eq!(tracker.pending_count(), 3);
+    for job_uuid in &returned {
+        assert!(tracker.is_pending(job_uuid), "{job_uuid}");
+    }
 }

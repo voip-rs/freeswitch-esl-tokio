@@ -16,6 +16,19 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CRATE_DIR="$(dirname "$SCRIPT_DIR")"
 cd "$CRATE_DIR"
 
+# The pin below is for this check alone: whatever lockfile was here comes back.
+SAVED_LOCK="msrv-saved-$$.lock"
+if [ -e Cargo.lock ]; then
+	cp Cargo.lock "$SAVED_LOCK"
+	trap 'mv "$SAVED_LOCK" Cargo.lock' EXIT
+else
+	trap 'rm -f Cargo.lock' EXIT
+fi
+
+# uuid 1.27 needs rustc 1.89. Pinned here and not in Cargo.toml, where it would
+# keep every application using this crate from building with a later uuid 1.x.
+cargo update -p uuid --precise 1.26.1
+
 for manifest in Cargo.toml freeswitch-types/Cargo.toml; do
 	crate="$(sed -n '0,/^name = /s/^name = "\(.*\)"$/\1/p' "$manifest")"
 	msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' "$manifest")"

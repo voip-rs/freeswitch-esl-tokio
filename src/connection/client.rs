@@ -323,9 +323,9 @@ impl EslClient {
     /// "I only issue one at a time" does not make the ones you see yours.
     /// [`BgJobTracker`](crate::BgJobTracker) owns the bookkeeping.
     ///
-    /// A result is not guaranteed to arrive at all: it is delivered on the
-    /// connection that issued the command, so a reconnect strands every job in
-    /// flight. Pair correlation with a deadline of your own -- see
+    /// A result is not guaranteed to arrive at all: one that fires while no
+    /// connection is up, or before the next one has subscribed, is gone. Pair
+    /// correlation with a deadline of your own -- see
     /// [`BgJobTracker::retain`](crate::BgJobTracker::retain).
     ///
     /// ```rust,no_run

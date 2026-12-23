@@ -357,8 +357,8 @@ already has `&mut app_state` at the `try_complete` call site.
 library's general pattern where `event.body()` and `event.job_uuid()`
 return `Option<&str>`. The result is always consumed in the same event loop
 iteration. The tracker lives in `freeswitch-esl-tokio` rather than
-`freeswitch-types` because its `bgapi()` convenience method calls
-`EslClient::bgapi()`.
+`freeswitch-types` because its `bgapi()` convenience method sends through
+`EslClient`.
 
 ## sip-header as a standalone crate
 

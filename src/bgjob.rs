@@ -1,7 +1,8 @@
 //! Background job tracking for [`bgapi`](crate::EslClient::bgapi) commands.
 //!
-//! Every `bgapi` call returns a Job-UUID immediately; the actual result arrives
-//! later as a [`BackgroundJob`](crate::EslEventType::BackgroundJob) event.
+//! Every `bgapi` is answered with its Job-UUID at once; the actual result
+//! arrives later as a [`BackgroundJob`](crate::EslEventType::BackgroundJob)
+//! event.
 //!
 //! Matching those events by Job-UUID is a correctness requirement, not
 //! tidiness. `BACKGROUND_JOB` is fired on the global event bus, so every client
@@ -10,6 +11,9 @@
 //! does not help — an operator's `fs_cli -x 'bgapi ...'` lands in your stream
 //! too. `BgJobTracker` eliminates the boilerplate of maintaining a pending-jobs
 //! `HashMap` and doing that matching in the event loop.
+//!
+//! The tracker picks the Job-UUID and registers it before it sends the command,
+//! so a job whose reply is late, or never comes, is still matched to its result.
 //!
 //! # Without context
 //!
@@ -56,9 +60,10 @@
 //! # Stale job cleanup
 //!
 //! If a `BACKGROUND_JOB` event is lost (subscription misconfiguration, network
-//! issue, FreeSWITCH bug), entries remain in the tracker indefinitely. Long-lived
-//! trackers **must** call [`BgJobTracker::retain`] periodically to evict stale
-//! entries. Store a timestamp in the context type and sweep on a timer — see
+//! issue, FreeSWITCH bug), or a `bgapi` that failed without a refusal never ran,
+//! entries remain in the tracker indefinitely. Long-lived trackers **must** call
+//! [`BgJobTracker::retain`] periodically to evict stale entries. Store a
+//! timestamp in the context type and sweep on a timer — see
 //! [`retain`](BgJobTracker::retain) for an example.
 //!
 //! Monitor [`BgJobTracker::pending_count`] to detect unexpected growth.
@@ -66,7 +71,9 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::command::parse_api_body;
+use uuid::Uuid;
+
+use crate::command::{parse_api_body, EslCommand, EslResponse};
 use crate::connection::EslClient;
 use crate::error::{EslError, EslResult};
 use freeswitch_types::event::{EslEvent, EslEventType};
@@ -105,7 +112,8 @@ impl<C> BgJobTracker<C> {
         Self::default()
     }
 
-    /// Send a `bgapi` command and track its Job-UUID with the given context.
+    /// Track a new Job-UUID with the given context, then send the `bgapi`
+    /// command under it.
     ///
     /// Returns the Job-UUID string on success. The context is stored and
     /// returned by [`try_complete`](Self::try_complete) when the matching
@@ -113,38 +121,73 @@ impl<C> BgJobTracker<C> {
     ///
     /// # Errors
     ///
-    /// A refused command (an `esl-allowed-api` gate) returns
-    /// [`EslError::CommandFailed`], readable through
-    /// [`EslError::is_permission_denied`]; nothing was sent and `ctx` is
-    /// dropped.
+    /// The job is tracked no longer, and `ctx` dropped, when it cannot have
+    /// run: [`EslError::CommandFailed`] from a switch that refused it (an
+    /// `esl-allowed-api` gate, readable through
+    /// [`EslError::is_permission_denied`]), a command the library refused
+    /// before sending, or [`EslError::NotConnected`].
     ///
-    /// Returns [`EslError::ProtocolError`] if an accepted response is missing
-    /// the `Job-UUID` header. In this case the command has already been sent to
-    /// FreeSWITCH but cannot be tracked, and `ctx` is lost. A missing
-    /// `Job-UUID` is a protocol violation; consider disconnecting and
-    /// reconnecting from a known-good state.
+    /// After any other error, a command timeout or a connection error for
+    /// example, and after a dropped future, **the job is still tracked**: it may
+    /// have run, and its `BACKGROUND_JOB` can still arrive, on a later
+    /// connection too. [`iter`](Self::iter) names its UUID, and
+    /// [`retain`](Self::retain) evicts it.
+    ///
+    /// A reply that names another Job-UUID, or none, is an
+    /// [`EslError::ProtocolError`] giving the UUID sent and the one received.
+    /// The job stays tracked under the UUID sent; if the switch did run it
+    /// under the other, [`cancel`](Self::cancel) hands the context back for
+    /// [`track`](Self::track) to register there.
     pub async fn bgapi(&mut self, client: &EslClient, command: &str, ctx: C) -> EslResult<String> {
-        // A refusal is answered as a reply with no Job-UUID, which would
-        // otherwise be reported as a protocol violation instead of a denial.
-        let resp = client
-            .bgapi(command)
-            .await?
-            .into_result()?;
-        let job_uuid = resp
-            .job_uuid()
-            .ok_or_else(|| EslError::ProtocolError {
-                message: "bgapi response missing Job-UUID header".into(),
-            })?
-            .to_string();
-        self.pending
-            .insert(job_uuid.clone(), ctx);
-        Ok(job_uuid)
+        let job_uuid = Uuid::new_v4().to_string();
+        let bgapi = EslCommand::BgApi {
+            command: command.to_string(),
+            job_uuid: Some(job_uuid.clone()),
+        };
+        bgapi.validate()?;
+
+        self.track(job_uuid.clone(), ctx);
+        let reply = client
+            .send_command(bgapi)
+            .await
+            .and_then(EslResponse::into_result);
+        if let Err(EslError::NotConnected | EslError::CommandFailed { .. }) = reply {
+            self.cancel(&job_uuid);
+        }
+
+        let reply = reply?;
+        match reply.job_uuid() {
+            Some(replied) if replied == job_uuid => Ok(job_uuid),
+            Some(replied) => Err(EslError::protocol_error(format!(
+                "bgapi sent under Job-UUID {job_uuid} was answered with Job-UUID {replied}"
+            ))),
+            None => Err(EslError::protocol_error(format!(
+                "bgapi sent under Job-UUID {job_uuid} was answered without a Job-UUID header"
+            ))),
+        }
     }
 
-    /// Register an already-sent `bgapi` by its Job-UUID.
+    /// Register a `bgapi` you send yourself, by its Job-UUID.
     ///
-    /// Use this when you send via [`EslClient::bgapi`] directly and want to
-    /// track the result through this tracker.
+    /// Call this before sending, with a UUID you supply through
+    /// [`BgApiOptions::with_job_uuid`](crate::BgApiOptions::with_job_uuid).
+    /// Registered from the reply instead, the job is unknown when its event is
+    /// read first, and has no name at all when the reply never comes.
+    ///
+    /// ```rust,no_run
+    /// # async fn example(client: &freeswitch_esl_tokio::EslClient) -> Result<(), freeswitch_esl_tokio::EslError> {
+    /// use freeswitch_esl_tokio::{BgApiOptions, BgJobTracker};
+    ///
+    /// let mut bg = BgJobTracker::new();
+    /// let options = BgApiOptions::new().with_job_uuid("nightly-status-0001")?;
+    /// bg.track("nightly-status-0001".into(), "nightly");
+    /// client.bgapi_with_options("status", options).await?.into_result()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// A UUID already tracked has its context replaced. Nothing here sees the
+    /// command refused: [`cancel`](Self::cancel) the job then.
     pub fn track(&mut self, job_uuid: String, ctx: C) {
         self.pending
             .insert(job_uuid, ctx);
@@ -158,9 +201,9 @@ impl<C> BgJobTracker<C> {
     ///
     /// `None` means "not one of yours" — another client's job result, or not a
     /// `BACKGROUND_JOB` at all. It never means your job failed, so treat it as a
-    /// no-op and keep waiting; a job whose result never arrives (the connection
-    /// that issued it was replaced) is reclaimed by [`retain`](Self::retain), not
-    /// by an event.
+    /// no-op and keep waiting; a job whose result never arrives (it fired while
+    /// no connection was up) is reclaimed by [`retain`](Self::retain), not by an
+    /// event.
     pub fn try_complete<'e>(&mut self, event: &'e EslEvent) -> Option<(C, BgJobResult<'e>)> {
         if !event.is_event_type(EslEventType::BackgroundJob) {
             return None;
@@ -245,7 +288,7 @@ impl BgJobTracker<()> {
     /// Send a `bgapi` command and track it without context.
     ///
     /// Convenience for `bgapi(client, command, ())` when no caller context is
-    /// needed.
+    /// needed; the job outlives the same errors, as [`bgapi`](Self::bgapi) says.
     pub async fn send(&mut self, client: &EslClient, command: &str) -> EslResult<String> {
         self.bgapi(client, command, ())
             .await

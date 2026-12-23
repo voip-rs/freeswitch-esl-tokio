@@ -1,7 +1,7 @@
 //! The published `mock` module, driven through its public path the way a
 //! downstream crate would.
 
-use freeswitch_esl_tokio::mock::{MockBackgroundJob, MockEslServer};
+use freeswitch_esl_tokio::mock::{requested_job_uuid, MockBackgroundJob, MockEslServer};
 use freeswitch_esl_tokio::{
     BgJobTracker, EslClient, EslError, HeaderLookup, LogLevel, DEFAULT_ESL_PASSWORD,
 };
@@ -147,24 +147,28 @@ async fn bgapi_completes_through_the_tracker() {
     let mut conn = accepted.unwrap();
     let (client, mut events) = connected.unwrap();
 
-    let job_uuid = "7f4db78a-17d7-11dd-b7a0-db4edd065621";
     let mut tracker = BgJobTracker::new();
     let (sent, cmd) = tokio::join!(tracker.bgapi(&client, "status", "ctx"), async {
         let cmd = conn
             .read_command()
             .await
             .unwrap();
+        let job_uuid = requested_job_uuid(&cmd).expect("the tracker names the job");
         conn.reply_bgapi(job_uuid)
             .await
             .unwrap();
         cmd
     });
-    assert_eq!(cmd, "bgapi status\n\n");
-    assert_eq!(sent.unwrap(), job_uuid);
+    let job_uuid = sent.unwrap();
+    assert_eq!(cmd, format!("bgapi status\njob-uuid: {job_uuid}\n\n"));
+    assert_eq!(requested_job_uuid("bgapi echo job-uuid: x\n\n"), None);
 
-    conn.send_background_job(&MockBackgroundJob::new(job_uuid, "status"), "+OK up\n")
-        .await
-        .unwrap();
+    conn.send_background_job(
+        &MockBackgroundJob::new(job_uuid.as_str(), "status"),
+        "+OK up\n",
+    )
+    .await
+    .unwrap();
     let event = recv(&mut events).await;
     assert_eq!(event.header_str("Job-Command"), Some("status"));
     let (ctx, result) = tracker

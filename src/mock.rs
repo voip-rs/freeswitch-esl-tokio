@@ -200,7 +200,8 @@ impl MockConnection {
         .await
     }
 
-    /// Accept a `bgapi` under `job_uuid`.
+    /// Accept a `bgapi` under `job_uuid`, which the switch takes from the
+    /// command when it names one; see [`requested_job_uuid`].
     pub async fn reply_bgapi(&mut self, job_uuid: &str) -> io::Result<()> {
         self.send_raw(&format!(
             "Content-Type: command/reply\nReply-Text: +OK Job-UUID: {job_uuid}\nJob-UUID: {job_uuid}\n\n"
@@ -385,6 +386,18 @@ impl MockBackgroundJob {
         self.arg = Some(arg.into());
         self
     }
+}
+
+/// The Job-UUID a `bgapi` asks to run under, for
+/// [`reply_bgapi`](MockConnection::reply_bgapi); `None` where the switch would
+/// pick one.
+pub fn requested_job_uuid(command: &str) -> Option<&str> {
+    command
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("job-uuid"))
+        .map(|(_, value)| value.trim_start_matches(' '))
 }
 
 fn serialize_headers<K, V>(event_name: &str, headers: impl IntoIterator<Item = (K, V)>) -> String
