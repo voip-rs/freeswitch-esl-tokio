@@ -1,8 +1,8 @@
 //! Channel state tracker -- reference example for ESL channel lifecycle monitoring.
 //!
 //! Demonstrates [`HeaderLookup`] -- the shared trait for typed header access from
-//! any key-value store. `TrackedChannel` implements just two methods
-//! (`header_str`, `variable_str`) and gets all typed accessors for free:
+//! any key-value store. `TrackedChannel` implements three methods
+//! (`header_str`, `variable_str`, `sip_header_rows_str`) and gets all typed accessors for free:
 //! `channel_state()`, `call_state()`, `call_direction()`, `hangup_cause()`,
 //! `timetable()`, etc.
 //!

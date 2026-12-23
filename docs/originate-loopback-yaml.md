@@ -2,7 +2,7 @@
 
 `Originate` implements `Serialize`/`Deserialize`, so a complete originate
 command can live in a config file. This walks through two of them: one that
-exercises every field the serde representation offers, and one that drives a
+exercises most of the fields the serde representation offers, and one that drives a
 loopback pair through a *bowout*.
 
 The YAML files are real, checked-in, and shared by the examples and the
@@ -11,7 +11,7 @@ them:
 
 | File | Runner | Purpose |
 | --- | --- | --- |
-| [`examples/originate_loopback.yaml`](../examples/originate_loopback.yaml) | [`examples/originate_loopback_yaml.rs`](../examples/originate_loopback_yaml.rs) | Every serde field; reads variables back off both legs |
+| [`examples/originate_loopback.yaml`](../examples/originate_loopback.yaml) | [`examples/originate_loopback_yaml.rs`](../examples/originate_loopback_yaml.rs) | Most serde fields; reads variables back off both legs |
 | [`examples/originate_loopback_bowout.yaml`](../examples/originate_loopback_bowout.yaml) | [`examples/originate_loopback_bowout.rs`](../examples/originate_loopback_bowout.rs) | Bowout |
 | [`examples/originate_loopback_scoped_vars.yaml`](../examples/originate_loopback_scoped_vars.yaml) | [`tests/live_originate_yaml.rs`](../tests/live_originate_yaml.rs) | Per-leg variables |
 
@@ -113,7 +113,7 @@ omitted from the wire string when absent.
 
 | Key | Wire position | Notes |
 | --- | --- | --- |
-| `endpoint` | 1 | `!loopback` takes `extension`, optional `context`, optional `variables` |
+| `endpoint` | 1 | `!loopback` takes `extension`, optional `context`, `dialplan` and `variables` |
 | `extension` | 2 | Routes through the dialplan engine |
 | `application` | 2 | `{name, args}` becomes `&name(args)` |
 | `inline_applications` | 2 | List of `{name, args}`, becomes `name:args,name:args` |
@@ -122,6 +122,7 @@ omitted from the wire string when absent.
 | `cid_name` | 5 | |
 | `cid_num` | 6 | |
 | `timeout_secs` | 7 | Whole seconds |
+| `argv_separator` | before 1 | One character; writes the line as `^^<sep>` and splits its arguments on it |
 
 `extension` with `dialplan: inline` is rejected during deserialization, as is
 an empty `inline_applications` list.

@@ -4,11 +4,12 @@ Start with `inbound_client`, then `event_listener`. Between them they cover the
 whole shape of an ESL client: authenticate, run a command and read its reply,
 and process the stream FreeSWITCH pushes back.
 
-All of them read ESL_HOST, ESL_PORT and ESL_PASSWORD, defaulting to
+All but `outbound_server`, which listens on ESL_BIND, read ESL_HOST, ESL_PORT
+and ESL_PASSWORD, defaulting to
 localhost:8021 with the stock password; ESL_HOST takes a bare IPv6 literal
 without brackets. That reading lives in `common/env.rs`, and the connect
 alongside it — including the message when nothing is listening — in
-`common/mod.rs`, which each example includes with `mod common;`.
+`common/mod.rs`, which most examples include with `mod common;`.
 
 The examples that render an originate or a bridge also read
 FREESWITCH_VERSION, the release the switch runs, and refuse to start without
@@ -30,6 +31,7 @@ That reading is `common/block_parse.rs`.
 | `originate_loopback_bowout` | mod_loopback removing itself from a live call, and how to detect that rather than a teardown | `mod_loopback`, ext 9199 in context `test` |
 | `originate_multipart_file` | A document on the INVITE via an `execute_on_originate` Lua loader, so it never crosses the dial string; `load_multipart.lua` is the loader | `mod_lua`, a SIP destination, paths the switch can read |
 | `outbound_server` | Outbound call control: `myevents` scoping, `linger`, an IVR | a dialplan `socket` action |
+| `outbound_ivr_supervised` | A child process per call as the socket application in static mode, which finishes the call if its parent dies | `mod_loopback`, ext 9199 in context `test` |
 | `outbound_test` | The outbound verbs in order, driving itself through a loopback call | `mod_loopback`, ext 9199 in context `test` |
 | `sdp_codec_string` | SDP offer to codec string, and the two escaping paths to the wire | `--features sdp`, a switch |
 | `bgapi_bench` | `bgapi` throughput and round-trip latency | a switch |

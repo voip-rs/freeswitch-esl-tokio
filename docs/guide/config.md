@@ -1,6 +1,6 @@
 # Config-driven commands (serde)
 
-All command builder types implement `Serialize`/`Deserialize`, so originate and bridge commands can be driven entirely from config files:
+`Originate`, `BridgeDialString`, the endpoint types, `Application` and `Variables` implement `Serialize`/`Deserialize`, so originate and bridge commands can be driven entirely from config files:
 
 ```yaml
 endpoint: !sofia_gateway

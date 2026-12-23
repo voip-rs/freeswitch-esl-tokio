@@ -64,7 +64,7 @@ every live test fail at `connect()` with a clear message.
 
 ## Heartbeat interval, and why the suite takes ~40s
 
-Two tests wait on FreeSWITCH's own `HEARTBEAT` event, which is the floor on
+Several tests wait on FreeSWITCH's own `HEARTBEAT` event, which is the floor on
 the suite's wall time — not CPU, and not test concurrency. Raising
 `MAX_CONCURRENT_CONNECTIONS` buys nothing for that reason.
 
@@ -112,7 +112,7 @@ bounds anything a test fails to reap.
 ## Directory users
 
 `live_connect_userauth_truncated_response` needs a `many-events@default` user
-whose `esl-allowed-events` list is long enough to overflow mod_event_socket's
+whose password is `ESL_PASSWORD` and whose `esl-allowed-events` list is long enough to overflow mod_event_socket's
 512-byte reply buffer, plus:
 
 ```xml

@@ -9,10 +9,11 @@
 The pre-commit hook enforces:
 
 - Cargo.lock stays off branches -- it may only be committed on the release tag's own detached commit
-- `cargo fmt --check` -- formatting
-- `cargo clippy --all-features --all-targets -- -D warnings` -- lint warnings as errors
-- `RUSTDOCFLAGS="-D missing_docs" cargo doc` -- all public items documented
-- `cargo test --workspace --all-features` -- the full test suite, doctests included, the C oracle properties at 4096 cases unless `PROPTEST_CASES` is set
+- `gitleaks git --staged` -- no secret in the staged diff; gitleaks has to be installed
+- `scripts/fmt-workspace.sh -- --check` -- formatting
+- `cargo clippy --workspace --all-features --all-targets -- -D warnings` -- lint warnings as errors
+- `cargo doc` denying `missing_docs` and broken or private intra-doc links -- all public items documented
+- `cargo test --workspace --all-features` -- the full test suite, doctests included, the C oracle properties at 4096 cases unless `PROPTEST_CASES` is set; it fails when no C oracle test ran
 - `hooks/check-enums.py` -- validates `EslEventType`, `HangupCause`, `ChannelState`, `CallState`, `CoreMediaVariable` (`core-media-vars`), `ConferenceVariable` (`conference-vars`), `SipHeaderPrefix` (`sip-header-prefixes`), and `EventHeader` (`event-headers`) against FreeSWITCH C source
 - `hooks/check-source-refs.py` -- verifies every `file.c:NNN` citation against the pinned FreeSWITCH commit
 
@@ -34,7 +35,7 @@ Live integration tests read `ESL_HOST` / `ESL_PORT` / `ESL_PASSWORD`, default `l
 cargo test --test 'live_*' -- --ignored
 ```
 
-They run in parallel against that one switch and raise its `sessions-per-second` to make that safe. [live-test-switch.md](docs/live-test-switch.md) documents the dialplan, modules, and directory users they expect, and the two rules for writing a new one.
+They run in parallel against that one switch and raise its `sessions-per-second` to make that safe. [live-test-switch.md](docs/live-test-switch.md) documents the dialplan, modules, and directory users they expect, and the rules for writing a new one.
 
 ## C oracle
 

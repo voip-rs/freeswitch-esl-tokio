@@ -209,7 +209,7 @@ SIGUSR2 received:
   // 3. Serialize app state, handoff.residual() and
   //    handoff.owed_replies() to disk/env
   // 4. Clear CLOEXEC on fd
-  nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()))?;
+  nix::fcntl::fcntl(unsafe { BorrowedFd::borrow_raw(fd) }, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::empty()))?;
   // 5. mem::forget(client) to keep fd open
   std::mem::forget(client);
   // 6. exec()

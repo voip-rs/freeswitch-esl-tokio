@@ -51,14 +51,15 @@ ultimately a string.
 ## Module Layout
 
 Command builders and domain types live in the `freeswitch-types` crate (no async
-deps). The ESL transport crate re-exports everything.
+deps). The ESL transport crate re-exports everything. The tree covers the
+builders and what they rest on, not every module.
 
 ```text
 freeswitch-types/src/
 ├── channel.rs              # ChannelState, CallState, AnswerState, CallDirection,
 │                           # HangupCause, ChannelTimetable, TimetablePrefix
 ├── headers.rs              # EventHeader enum — typed event header names
-├── macros.rs               # define_header_enum! — generates Display/FromStr/as_str for header enums
+├── macros.rs               # header_enum!, wire_enum! — Display/FromStr/as_str and serde for wire names
 ├── commands/               # API command string builders (→ api()/bgapi())
 │   ├── mod.rs              # Re-exports, originate_quote() and originate_split()
 │   ├── config_text.rs      # Config strings read as what they are
@@ -93,7 +94,7 @@ freeswitch-types/src/
     └── sip_multipart.rs    # SIP multipart body extraction
 
 src/
-├── command.rs              # ESL protocol: EslCommand, EslResponse
+├── command/                # ESL protocol: EslCommand, EslResponse
 └── app/
     └── dptools.rs          # AppCommand — answer, hangup, bridge, playback, ...
 ```
@@ -146,7 +147,7 @@ Real endpoints:
 
 - `SofiaEndpoint` — `{vars}sofia/profile/destination`
 - `SofiaGateway` — `{vars}sofia/gateway/[profile::]name/destination`
-- `LoopbackEndpoint` — `{vars}loopback/extension/context`
+- `LoopbackEndpoint` — `{vars}loopback/extension[/context[/dialplan]]`
 - `UserEndpoint` — `{vars}user/name[@domain]`
 
 Expression endpoints (FS runtime expressions, expanded only by a dialplan
@@ -265,7 +266,7 @@ member ids and DTMF are written as given.
 | Type | Output |
 |---|---|
 | `ConferenceMute` | `conference {name} mute\|unmute {member_id}` |
-| `ConferenceHold` | `conference {name} hold\|unhold all [stream]` |
+| `ConferenceHold` | `conference {name} hold\|unhold {member} [stream]` |
 | `ConferenceDtmf` | `conference {name} dtmf {member} {dtmf}` |
 
 ### EslArray
@@ -333,8 +334,8 @@ keeps one, fallible on `Endpoint`, since `error/` keeps none.
 
 ## Serde Support
 
-All command builder types implement `Serialize`/`Deserialize` for config-driven
-command construction (YAML/JSON -> struct -> wire format).
+`Originate`, `BridgeDialString`, the endpoint types, `Application` and `Variables`
+implement `Serialize`/`Deserialize` for config-driven command construction (YAML/JSON -> struct -> wire format).
 
 Key design choices:
 

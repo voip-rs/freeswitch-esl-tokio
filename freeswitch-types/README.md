@@ -49,7 +49,8 @@ sip-header, which this crate does not re-export.
   `Originate`, `Variables`, etc.). Pulls in `indexmap` for ordered header
   storage. Disable if you only need channel state or variable enums.
 - **`serde`** (enabled by default) — adds `Serialize`/`Deserialize` impls for
-  all public types. Disable with `default-features = false` if you only need
+  the originate, bridge, endpoint and variable types, `EventSubscription`, events
+  and the wire enums. Disable with `default-features = false` if you only need
   wire-format rendering and parsing without pulling in serde.
 - **`sdp`** — enables the `sdp` module (`CodecString`, `SdpCodecs`,
   `CodecImplementation`), with no further dependency.
@@ -175,7 +176,7 @@ impl HeaderLookup for MyHeaders {
 
 ### Serde support (requires `serde` feature, enabled by default)
 
-All builder types implement `Serialize`/`Deserialize` for config-driven usage:
+`Originate`, `BridgeDialString`, the endpoint types, `Application` and `Variables` implement `Serialize`/`Deserialize` for config-driven usage:
 
 ```rust
 use freeswitch_types::{BlockParse, FreeswitchVersion, Originate};

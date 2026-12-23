@@ -54,7 +54,7 @@ All via environment variables (same for both):
 
 ## Output
 
-Both produce the same greppable key=value format:
+Both produce the same greppable key=value format; the Rust one adds `failed=`:
 
 ```
 bench=rust n=1000
