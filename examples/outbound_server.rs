@@ -14,8 +14,8 @@
 //!        ESL_BIND=[::]:9000 cargo run --example outbound_server
 
 use freeswitch_esl_tokio::{
-    AppCommand, EslClient, EslError, EslEventStream, EslEventType, EventFormat, EventHeader,
-    HangupCause, HeaderLookup,
+    AnswerState, AppCommand, EslClient, EslError, EslEventStream, EslEventType, EventFormat,
+    EventHeader, HangupCause, HeaderLookup,
 };
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -85,14 +85,18 @@ async fn handle_call(client: &EslClient, events: &mut EslEventStream) -> Result<
         .linger(None)
         .await?;
 
-    client
-        .send_command(AppCommand::answer())
-        .await?
-        .check()?;
+    // A leg `originate` placed arrives answered, and answering it again fires no
+    // CHANNEL_ANSWER to wait for.
+    if channel_data.answer_state()? != Some(AnswerState::Answered) {
+        client
+            .send_command(AppCommand::answer())
+            .await?
+            .check()?;
 
-    if !wait_for_answer(events).await {
-        info!("caller hung up before answer");
-        return Ok(());
+        if !wait_for_answer(events).await {
+            info!("caller hung up before answer");
+            return Ok(());
+        }
     }
 
     client
