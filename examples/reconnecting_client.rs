@@ -17,8 +17,8 @@
 //!   too; the reader keeps the connection.
 //!
 //! What it cannot do is recover the events that fired while it was away. See
-//! docs/design-rationale.md on why that makes transparent reconnection unsound
-//! and re-exec the answer for a system of record.
+//! the header of src/connection/mod.rs on why the library never reconnects,
+//! and why re-exec exists for a system of record.
 //!
 //! Usage: RUST_LOG=info cargo run --example reconnecting_client
 

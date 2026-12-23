@@ -1,4 +1,11 @@
-//! Connection management for ESL
+//! Connection management for ESL.
+//!
+//! The library never reconnects. ESL replays nothing, so events fired while a
+//! client is away are gone, and a command cut off before its reply may have run.
+//! Only the application can re-read its state and decide on a retry. A command
+//! pending when the connection ends fails at once with a connection error, so it
+//! cannot be taken for a timeout on a live session. A system of record for live
+//! calls cannot accept that gap at all: re-exec exists for it.
 
 use std::collections::VecDeque;
 use std::fmt;

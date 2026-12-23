@@ -18,7 +18,9 @@ Background reader task
 '- broadcasts ConnectionStatus on disconnect
 ```
 
-See [design-rationale.md](../design-rationale.md) for the full story.
+See [design-rationale.md](../design-rationale.md) for the full story. The library
+never reconnects: the header of
+[src/connection/mod.rs](../../src/connection/mod.rs) says why.
 
 ## Inbound connection
 
