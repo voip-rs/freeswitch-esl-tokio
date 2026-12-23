@@ -124,6 +124,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             }
+            // The session is still up: a dropped or unreadable event, a late reply.
+            Ok(Some(Err(e))) if !e.is_connection_error() => {
+                eprintln!("event error: {}", e.display_chain())
+            }
             Ok(Some(Err(e))) => {
                 return Err(format!(
                     "event stream error after {seen} events: {}",
